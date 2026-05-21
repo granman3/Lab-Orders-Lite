@@ -12,7 +12,17 @@ npx prisma migrate deploy && npm run db:seed
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). Three commands, no manual config — `.env.example` already points at the docker-compose Postgres.
+Open [http://localhost:3000](http://localhost:3000). No manual config — `.env.example` already points at the docker-compose Postgres.
+
+### Verifying
+
+```bash
+npm run test:domain          # ~5 ms — pure rules, runs without Postgres
+npm run test:schemas         # ~5 ms — Zod contract tests, runs without Postgres
+npm run db:test:create       # one-time, creates the `lab_orders_test` database
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/lab_orders_test \
+  npm test                   # all three Vitest projects (domain + schemas + integration)
+```
 
 ## Stack
 
@@ -24,11 +34,11 @@ Open [http://localhost:3000](http://localhost:3000). Three commands, no manual c
 | ORM                | Prisma                                                |
 | UI                 | Tailwind CSS + Shadcn-style components + Lucide icons |
 | Forms / validation | React Hook Form + Zod                                 |
-| Testing            | Vitest (domain unit suite + Postgres integration suite) |
+| Testing            | Vitest workspace — domain unit + Zod schema + Postgres integration |
 
 ## Setup (detailed)
 
-Requires Node 20+, npm, and Docker (for the local DB path) **or** a hosted Postgres URL.
+Requires Node 22.x (pinned via `engines.node` in `package.json` to match Vercel's runtime), npm, and Docker (for the local DB path) **or** a hosted Postgres URL.
 
 ### Path A — Local Postgres via docker-compose (recommended)
 
@@ -73,9 +83,11 @@ DIRECT_URL="postgresql://...:5432/db?sslmode=require"
 | `npm run db:seed`          | Re-seed (idempotent — starts with a `deleteMany`).          |
 | `npm run db:reset`         | Drop and re-create the dev DB, then re-seed.                |
 | `npm run db:studio`        | Open Prisma Studio against the configured DB.               |
-| `npm test`                 | Both Vitest projects (domain unit + Postgres integration).  |
+| `npm test`                 | All three Vitest projects (domain + schemas + integration). |
 | `npm run test:domain`      | Just the pure-domain unit suite (~5 ms).                    |
+| `npm run test:schemas`     | Just the Zod schema contract suite (~5 ms, no DB).          |
 | `npm run test:integration` | Just the Server Action integration suite (requires `TEST_DATABASE_URL`).|
+| `npm run test:watch`       | All projects in Vitest watch mode.                          |
 | `npm run build`            | Production build (`prisma generate && prisma migrate deploy && next build`). |
 
 ## Architecture
@@ -176,14 +188,23 @@ This is a deliberate, defensible divergence from the kickstart, not a missed req
 
 ## Testing strategy
 
-Two suites, split by a Vitest workspace so the unit suite stays fast:
+Three suites, split by a Vitest workspace (`vitest.workspace.ts`) so the cheap ones stay cheap and the expensive one is opt-in. CI runs all three; locally you can run any subset.
 
-| Project       | What it covers                                                       | Cost     |
-| ------------- | -------------------------------------------------------------------- | -------- |
-| `domain`      | Pure functions in `src/domain/`. No DB, no Next.                     | ~5 ms    |
-| `integration` | Server Actions against a real Postgres (via `TEST_DATABASE_URL`).    | ~200 ms  |
+| Project       | Files                                                                                   | What it covers                                                                                  | Cost     |
+| ------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------- |
+| `domain`      | `tests/domain/order-policy.test.ts`, `tests/domain/order-summary.test.ts`               | Pure functions in `src/domain/` — pricing, ready-date, status transitions, editability matrix. | ~5 ms    |
+| `schemas`     | `tests/schemas/order.test.ts`, `tests/schemas/patient.test.ts`, `tests/schemas/test.test.ts` | Pure Zod schemas in `src/schemas/` — every action's first line is `safeParse`, so the contract has to be airtight. No DB. | ~5 ms    |
+| `integration` | `tests/integration/order-actions.test.ts`, `tests/integration/patient-actions.test.ts`, `tests/integration/test-actions.test.ts` | Server Actions driven end-to-end against a real Postgres (via `TEST_DATABASE_URL`).            | ~hundreds of ms |
 
-Run all of them with `npm test`, or each independently with `npm run test:domain` / `npm run test:integration`.
+Run everything with `npm test`, or pick one project:
+
+```bash
+npm run test:domain                     # or: npm test -- --project=domain
+npm run test:schemas                    # or: npm test -- --project=schemas
+npm run test:integration                # or: npm test -- --project=integration
+```
+
+The `domain` and `schemas` projects are framework-free and run without Docker or any DB — useful for a fast feedback loop while editing rules or contracts.
 
 ### Running the integration suite
 
@@ -196,11 +217,13 @@ TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/lab_orders_test 
   npm run test:integration
 ```
 
-`tests/integration/setup.ts` runs one `prisma db push` per process (~600 ms), then per-suite tests truncate the tables on teardown. The database itself is reused across runs.
+`tests/integration/setup.ts` runs one `prisma db push` per process (~600 ms), then each suite truncates the tables in `beforeEach`. The database itself is reused across runs.
 
-If `TEST_DATABASE_URL` is unset, the integration suite is currently **skipped with a loud warning**. CI sets the var unconditionally — the workflow's `services.postgres` provides the DB — so any green CI run has both suites passing.
+If `TEST_DATABASE_URL` is unset, the integration suite is **skipped with a loud warning** (the domain and schemas projects still run). CI sets the var unconditionally — the workflow's `services.postgres` provides the DB — so any green CI run has all three projects passing.
 
-**Domain suite coverage**
+### What's actually covered
+
+**`domain` — pure rules**
 
 - `computeOrderSummary` — empty order, single line, multi-line totals, max-turnaround ready date.
 - `estimateReadyDate` — calendar-day offset, no mutation of the input date, null when no lines.
@@ -208,14 +231,21 @@ If `TEST_DATABASE_URL` is unset, the integration suite is currently **skipped wi
 - `canEditOrder` / `canAddLine` / `canRemoveLine` / `canChangePatient` — true only in `DRAFT`.
 - **Snapshot integrity (domain level)** — given only line snapshots, the domain returns a total unaffected by later catalog mutation.
 
-**Integration suite coverage** (`tests/integration/order-actions.test.ts`)
+**`schemas` — Zod contracts**
 
-Drives the actual Server Actions against a real Postgres. Covers the seams the domain tests can't see:
+- `patientSchema` — required fields, trimmed names, optional email/phone, DOB regex + calendar validity (Feb 30 rejected).
+- `labTestSchema` + `dollarsToCents` — uppercase code regex, length cap, non-negative price with ≤2 decimals, integer turnaround within bounds, dollar→cents round-trips.
+- `orderStatusSchema`, `createOrderSchema`, `addLineSchema`, `removeLineSchema`, `transitionSchema`, `changePatientSchema` — every mutation's input contract, including enum case-sensitivity.
+
+**`integration` — Server Actions against Postgres**
 
 - **Snapshot integrity at the action layer** — `addLineAction` writes a line; the catalog price is then doubled; the persisted order total still equals the original snapshot.
 - **Policy enforcement at the action boundary** — `addLineAction` on a `SUBMITTED` order is rejected; `transitionAction(DRAFT→SUBMITTED)` is rejected when `lineCount=0`; inactive tests can't be added; `changePatientAction` on a non-`DRAFT` order is rejected.
 - **Atomic recompute** — `removeLineAction` recomputes `totalCents` and `readyDate` in lockstep with the persisted line set.
 - **Lost-update prevention under concurrent writes** — two `addLineAction` calls fired in parallel against the same order both succeed and the persisted total equals the sum of both line prices.
+- **Patient and lab-test actions** — name trimming, DOB stored at local midnight, dollar→cents persistence, soft-toggling `active`.
+
+What's deliberately *not* here: no Playwright / browser tests, no component-level React tests. The domain and schema projects pin the rules; the integration project pins the action contract. The UI is thin enough that the seams above catch the regressions that actually matter — see "Out of scope" below.
 
 ## Deploying to Vercel
 
@@ -269,10 +299,21 @@ prisma/
   schema.prisma, seed.ts, migrations/...
 tests/
   domain/order-summary.test.ts, order-policy.test.ts
-  integration/order-actions.test.ts, setup.ts
+  schemas/order.test.ts, patient.test.ts, test.test.ts
+  integration/order-actions.test.ts, patient-actions.test.ts, test-actions.test.ts, setup.ts
 .github/workflows/ci.yml             # lint+typecheck+domain, then integration on Postgres
 docker-compose.yml                   # local Postgres 16
 ```
+
+## AI tools & process
+
+This project was built with assistance from **Claude Code** (Anthropic's CLI coding agent), and the brief explicitly invites that — so a transparent note on where the line sits.
+
+The architecture and the load-bearing decisions were specified up front by me, the human, in [`CLAUDE_KICKSTART.md`](./CLAUDE_KICKSTART.md): the four-layer separation (UI → Server Actions → Data → pure Domain), money as integer cents, **line-level price/turnaround snapshots so a catalog edit never silently rewrites history**, persisted-and-recomputed totals inside a single Prisma transaction, status-gated editability, and the Vitest workspace split. Claude then implemented against that spec and wrote the tests that pin each invariant — particularly the snapshot-integrity and lost-update concurrency tests, which exist precisely because I named them as required.
+
+What I actively reviewed and redirected: the choice to deviate from the kickstart's SQLite mandate in favor of Postgres (mine, for Vercel-deployability — see "A note on SQLite vs Postgres"); the decision to keep `status` as Zod-enum-backed `String` instead of a DB enum; the tradeoffs section; and this README. What I accepted with light editing: implementation of the domain rules, the Server Action skeletons, the Tailwind/Shadcn-style UI components, and the integration test scaffolding (single-fork Vitest pool, per-test truncation).
+
+The intent is that every architectural decision in this repo is one I can defend in the follow-up conversation — which is the bar the brief is actually testing for.
 
 ## What I'd do next, given more time
 

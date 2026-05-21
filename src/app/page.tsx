@@ -8,7 +8,7 @@ import { PageHeader } from "@/components/page-header";
 import { EmptyState } from "@/components/empty-state";
 import { StatusBadge } from "@/components/status-badge";
 import { formatCents, formatDate } from "@/lib/format";
-import type { OrderStatus } from "@/domain/types";
+import { assertOrderStatus } from "@/domain/types";
 
 export const dynamic = "force-dynamic";
 
@@ -107,7 +107,13 @@ export default async function DashboardPage() {
           />
         ) : (
           <ul className="rounded-lg border divide-y divide-border/60 bg-card">
-            {recentOrders.map((o) => (
+            {recentOrders.map((o) => {
+              // Validate at the persistence -> UI seam. Prisma now returns `string`
+              // for status (the column is plain text, with the Zod enum as the
+              // source of truth); this narrows it to OrderStatus or throws loudly
+              // if the DB ever drifts.
+              assertOrderStatus(o.status);
+              return (
               <li key={o.id}>
                 <Link
                   href={`/orders/${o.id}`}
@@ -121,7 +127,7 @@ export default async function DashboardPage() {
                       Updated {formatDate(o.updatedAt)}
                     </p>
                   </div>
-                  <StatusBadge status={o.status as OrderStatus} />
+                  <StatusBadge status={o.status} />
                   <span className="hidden sm:inline tabular-nums text-sm text-muted-foreground">
                     {formatCents(o.totalCents)}
                   </span>
@@ -130,7 +136,8 @@ export default async function DashboardPage() {
                   </span>
                 </Link>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </section>

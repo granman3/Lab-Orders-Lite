@@ -4,7 +4,7 @@ import { listOrders } from "@/data/orders";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/page-header";
 import { EmptyState } from "@/components/empty-state";
-import type { OrderStatus } from "@/domain/types";
+import { assertOrderStatus } from "@/domain/types";
 import { OrdersKanban, type OrderCard } from "./orders-kanban";
 
 export const dynamic = "force-dynamic";
@@ -23,16 +23,22 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
 
   // Marshal to a fully serializable shape — Dates become ISO strings so the
   // client component doesn't have to think about hydration mismatches.
-  const cards: OrderCard[] = orders.map((o) => ({
-    id: o.id,
-    status: o.status as OrderStatus,
-    patientFirstName: o.patient.firstName,
-    patientLastName: o.patient.lastName,
-    totalCents: o.totalCents,
-    lineCount: o._count.lines,
-    readyDate: o.readyDate ? o.readyDate.toISOString() : null,
-    createdAt: o.createdAt.toISOString(),
-  }));
+  // Validate the persistence -> UI seam: Prisma returns `string` for status
+  // (the column is plain text, with the Zod enum as the source of truth), so
+  // we narrow each row through assertOrderStatus rather than an unsafe cast.
+  const cards: OrderCard[] = orders.map((o) => {
+    assertOrderStatus(o.status);
+    return {
+      id: o.id,
+      status: o.status,
+      patientFirstName: o.patient.firstName,
+      patientLastName: o.patient.lastName,
+      totalCents: o.totalCents,
+      lineCount: o._count.lines,
+      readyDate: o.readyDate ? o.readyDate.toISOString() : null,
+      createdAt: o.createdAt.toISOString(),
+    };
+  });
 
   return (
     <div>

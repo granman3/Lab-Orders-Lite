@@ -16,7 +16,7 @@ import {
   canRemoveLine,
   canTransition,
 } from "@/domain/order-policy";
-import type { OrderStatus } from "@/domain/types";
+import { assertOrderStatus, type OrderStatus } from "@/domain/types";
 import { prisma } from "@/lib/prisma";
 import {
   ActionError,
@@ -79,12 +79,23 @@ export async function addLineAction(input: { orderId: string; labTestId: string 
 
   const result = await runTx(async () => {
     await prisma.$transaction(async (tx) => {
+      // Pessimistic row lock first — Postgres READ COMMITTED would otherwise let
+      // two concurrent addLine txs both observe an empty line set, each compute a
+      // total over their own single new line, and have the second commit
+      // overwrite the first's total. FOR UPDATE serializes same-order mutations
+      // only; unrelated orders proceed in parallel. See order-actions race test.
+      await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${parsed.data.orderId} FOR UPDATE`;
+
       const order = await tx.order.findUnique({
         where: { id: parsed.data.orderId },
         select: { id: true, status: true, createdAt: true },
       });
       if (!order) throw new ActionError("Order not found.");
 
+      // Validate the DB -> domain seam. The Order.status column is plain text
+      // (the Zod enum is the source of truth, see prisma/schema.prisma); this
+      // narrows the raw string to OrderStatus before handing it to the policy.
+      assertOrderStatus(order.status);
       if (!canAddLine(order.status)) {
         throw new ActionError(`Cannot add lines to a ${order.status} order.`);
       }
@@ -130,12 +141,17 @@ export async function removeLineAction(input: { orderId: string; lineId: string 
 
   const result = await runTx(async () => {
     await prisma.$transaction(async (tx) => {
+      // See addLineAction for why this row lock is required.
+      await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${parsed.data.orderId} FOR UPDATE`;
+
       const order = await tx.order.findUnique({
         where: { id: parsed.data.orderId },
         select: { id: true, status: true, createdAt: true },
       });
       if (!order) throw new ActionError("Order not found.");
 
+      // Validate the DB -> domain seam (see addLineAction for rationale).
+      assertOrderStatus(order.status);
       if (!canRemoveLine(order.status)) {
         throw new ActionError(`Cannot remove lines from a ${order.status} order.`);
       }
@@ -178,12 +194,17 @@ export async function transitionAction(input: { orderId: string; to: OrderStatus
 
   const result = await runTx(async () => {
     await prisma.$transaction(async (tx) => {
+      // See addLineAction for why this row lock is required.
+      await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${parsed.data.orderId} FOR UPDATE`;
+
       const order = await tx.order.findUnique({
         where: { id: parsed.data.orderId },
         select: { id: true, status: true, _count: { select: { lines: true } } },
       });
       if (!order) throw new ActionError("Order not found.");
 
+      // Validate the DB -> domain seam (see addLineAction for rationale).
+      assertOrderStatus(order.status);
       const check = canTransition(order.status, parsed.data.to, {
         lineCount: order._count.lines,
       });
@@ -211,12 +232,17 @@ export async function changePatientAction(input: { orderId: string; patientId: s
 
   const result = await runTx(async () => {
     await prisma.$transaction(async (tx) => {
+      // See addLineAction for why this row lock is required.
+      await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${parsed.data.orderId} FOR UPDATE`;
+
       const order = await tx.order.findUnique({
         where: { id: parsed.data.orderId },
         select: { status: true },
       });
       if (!order) throw new ActionError("Order not found.");
 
+      // Validate the DB -> domain seam (see addLineAction for rationale).
+      assertOrderStatus(order.status);
       if (!canChangePatient(order.status)) {
         throw new ActionError(`Cannot change patient on a ${order.status} order.`);
       }

@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/status-badge";
 import { formatCents, formatDate, toDateInputValue } from "@/lib/format";
+import { assertOrderStatus } from "@/domain/types";
 
 export const dynamic = "force-dynamic";
 
@@ -58,7 +59,11 @@ export default async function PatientDetailPage({ params }: { params: Promise<{ 
             </Card>
           ) : (
             <ul className="space-y-2">
-              {patient.orders.map((o) => (
+              {patient.orders.map((o) => {
+                // Validate the persistence -> UI seam. Prisma returns `string`
+                // for status; assertOrderStatus narrows it to OrderStatus.
+                assertOrderStatus(o.status);
+                return (
                 <li key={o.id}>
                   <Link href={`/orders/${o.id}`} className="block">
                     <Card className="hover:bg-accent/40 transition-colors">
@@ -75,7 +80,8 @@ export default async function PatientDetailPage({ params }: { params: Promise<{ 
                     </Card>
                   </Link>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
           <div className="mt-4">

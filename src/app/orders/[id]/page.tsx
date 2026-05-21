@@ -14,7 +14,7 @@ import {
   canRemoveLine,
   canTransition,
 } from "@/domain/order-policy";
-import type { OrderStatus } from "@/domain/types";
+import { assertOrderStatus, type OrderStatus } from "@/domain/types";
 import { AddLineForm } from "./add-line-form";
 import { RemoveLineButton } from "./line-actions";
 import { TransitionButtons } from "./transition-buttons";
@@ -27,7 +27,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const order = await getOrder(id);
   if (!order) notFound();
 
-  const status = order.status as OrderStatus;
+  // Validate the persistence -> UI seam. Prisma returns `string` for status
+  // (the column is plain text, with the Zod enum as the source of truth), so
+  // we narrow once via assertOrderStatus and reuse the typed value below.
+  assertOrderStatus(order.status);
+  const status: OrderStatus = order.status;
   // Each affordance is gated on its own policy check rather than a single
   // editable flag — this keeps the UI honest if the policy ever fans out (e.g.
   // a future status where patient is mutable but lines are locked).
@@ -39,11 +43,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // Compute which transitions are available right now, using the same domain rule
   // the action will use server-side. The UI only offers what the policy permits.
   const candidateActions: { to: OrderStatus; label: string; variant: "default" | "destructive" | "secondary" }[] = [];
-  for (const candidate of [
-    { to: "SUBMITTED" as OrderStatus, label: "Submit to lab", variant: "default" as const },
-    { to: "COMPLETED" as OrderStatus, label: "Mark completed", variant: "default" as const },
-    { to: "CANCELLED" as OrderStatus, label: "Cancel order", variant: "destructive" as const },
-  ]) {
+  const candidates = [
+    { to: "SUBMITTED", label: "Submit to lab", variant: "default" },
+    { to: "COMPLETED", label: "Mark completed", variant: "default" },
+    { to: "CANCELLED", label: "Cancel order", variant: "destructive" },
+  ] as const satisfies ReadonlyArray<{ to: OrderStatus; label: string; variant: "default" | "destructive" | "secondary" }>;
+  for (const candidate of candidates) {
     if (canTransition(status, candidate.to, { lineCount }).ok) {
       candidateActions.push(candidate);
     }
