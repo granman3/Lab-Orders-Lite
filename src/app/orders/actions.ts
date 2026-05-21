@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import {
   addLineSchema,
   changePatientSchema,
@@ -9,15 +8,7 @@ import {
   removeLineSchema,
   transitionSchema,
 } from "@/schemas/order";
-import {
-  addLineAndRecompute,
-  createDraftOrder,
-  getOrder,
-  removeLineAndRecompute,
-  setPatient,
-  setStatus,
-} from "@/data/orders";
-import { getLabTest } from "@/data/tests";
+import { createDraftOrder, setPatient } from "@/data/orders";
 import { computeOrderSummary } from "@/domain/order-summary";
 import {
   canAddLine,
@@ -26,16 +17,31 @@ import {
   canTransition,
 } from "@/domain/order-policy";
 import type { OrderStatus } from "@/domain/types";
-import { type ActionResult, fail, ok } from "@/lib/action-result";
+import { prisma } from "@/lib/prisma";
+import {
+  ActionError,
+  type ActionResult,
+  fail,
+  isRedirectError,
+  mapPrismaError,
+  ok,
+  toFieldErrors,
+} from "@/lib/action-result";
 
-function toFieldErrors(zodFormatted: Record<string, unknown>): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const [key, value] of Object.entries(zodFormatted)) {
-    if (key === "_errors") continue;
-    const errs = (value as { _errors?: string[] })?._errors;
-    if (errs && errs.length > 0) out[key] = errs;
+// Wraps an interactive transaction so ActionErrors thrown inside roll the tx back
+// AND surface as a friendly fail() result. Prisma-known errors get mapped to
+// fieldErrors / formError; anything else (including NEXT_REDIRECT) propagates.
+async function runTx<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
+  try {
+    const data = await fn();
+    return ok(data);
+  } catch (e) {
+    if (isRedirectError(e)) throw e;
+    if (e instanceof ActionError) return fail(e.message);
+    const mapped = mapPrismaError(e);
+    if (mapped) return mapped as ActionResult<T>;
+    throw e;
   }
-  return out;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -43,106 +49,157 @@ function toFieldErrors(zodFormatted: Record<string, unknown>): Record<string, st
 // ──────────────────────────────────────────────────────────────────────────────
 export async function createDraftOrderAction(input: { patientId: string }): Promise<ActionResult<{ id: string }>> {
   const parsed = createOrderSchema.safeParse(input);
-  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error.format()));
+  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error));
 
-  const order = await createDraftOrder(parsed.data.patientId);
-  revalidatePath("/orders");
-  revalidatePath("/");
-  return ok({ id: order.id });
-}
-
-export async function createDraftThenRedirect(input: { patientId: string }) {
-  const result = await createDraftOrderAction(input);
-  if (result.success) redirect(`/orders/${result.data.id}`);
-  return result;
+  try {
+    const order = await createDraftOrder(parsed.data.patientId);
+    revalidatePath("/orders");
+    revalidatePath("/");
+    return ok({ id: order.id });
+  } catch (error) {
+    if (isRedirectError(error)) throw error;
+    const mapped = mapPrismaError(error);
+    if (mapped) return mapped as ActionResult<{ id: string }>;
+    throw error;
+  }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Add line. Snapshots the catalog test's current values onto the line — that's
 // what makes catalog price changes invisible to historical orders.
+//
+// All five steps (load order, policy check, snapshot, recompute, persist) run
+// inside one interactive transaction. Totals are recomputed from a FRESH
+// findMany on the line table inside the tx, not from the pre-read array, so
+// concurrent add/remove calls cannot lose updates.
 // ──────────────────────────────────────────────────────────────────────────────
 export async function addLineAction(input: { orderId: string; labTestId: string }): Promise<ActionResult> {
   const parsed = addLineSchema.safeParse(input);
-  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error.format()));
+  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error));
 
-  const order = await getOrder(parsed.data.orderId);
-  if (!order) return fail("Order not found.");
+  const result = await runTx(async () => {
+    await prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: parsed.data.orderId },
+        select: { id: true, status: true, createdAt: true },
+      });
+      if (!order) throw new ActionError("Order not found.");
 
-  if (!canAddLine(order.status as OrderStatus)) {
-    return fail(`Cannot add lines to a ${order.status} order.`);
+      if (!canAddLine(order.status)) {
+        throw new ActionError(`Cannot add lines to a ${order.status} order.`);
+      }
+
+      const test = await tx.labTest.findUnique({ where: { id: parsed.data.labTestId } });
+      if (!test) throw new ActionError("Lab test not found.");
+      if (!test.active) throw new ActionError("That test is disabled.");
+
+      await tx.orderLine.create({
+        data: {
+          orderId: order.id,
+          labTestId: test.id,
+          testCodeSnapshot: test.code,
+          testNameSnapshot: test.name,
+          priceCentsSnapshot: test.priceCents,
+          turnaroundDaysSnapshot: test.turnaroundDays,
+        },
+      });
+
+      const lines = await tx.orderLine.findMany({
+        where: { orderId: order.id },
+        select: { priceCentsSnapshot: true, turnaroundDaysSnapshot: true },
+      });
+      const summary = computeOrderSummary(lines, order.createdAt);
+
+      await tx.order.update({ where: { id: order.id }, data: summary });
+    });
+  });
+
+  if (result.success) {
+    revalidatePath(`/orders/${parsed.data.orderId}`);
+    revalidatePath("/orders");
   }
-
-  const test = await getLabTest(parsed.data.labTestId);
-  if (!test) return fail("Lab test not found.");
-  if (!test.active) return fail("That test is disabled.");
-
-  const newLine = {
-    priceCentsSnapshot: test.priceCents,
-    turnaroundDaysSnapshot: test.turnaroundDays,
-  };
-  const summary = computeOrderSummary([...order.lines, newLine], order.createdAt);
-
-  await addLineAndRecompute(
-    order.id,
-    {
-      labTestId: test.id,
-      testCodeSnapshot: test.code,
-      testNameSnapshot: test.name,
-      priceCentsSnapshot: test.priceCents,
-      turnaroundDaysSnapshot: test.turnaroundDays,
-    },
-    summary,
-  );
-
-  revalidatePath(`/orders/${order.id}`);
-  revalidatePath("/orders");
-  return ok(undefined);
+  return result;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// Remove line.
+// Remove line. Same transactional shape as addLine.
 // ──────────────────────────────────────────────────────────────────────────────
 export async function removeLineAction(input: { orderId: string; lineId: string }): Promise<ActionResult> {
   const parsed = removeLineSchema.safeParse(input);
-  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error.format()));
+  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error));
 
-  const order = await getOrder(parsed.data.orderId);
-  if (!order) return fail("Order not found.");
+  const result = await runTx(async () => {
+    await prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: parsed.data.orderId },
+        select: { id: true, status: true, createdAt: true },
+      });
+      if (!order) throw new ActionError("Order not found.");
 
-  if (!canRemoveLine(order.status as OrderStatus)) {
-    return fail(`Cannot remove lines from a ${order.status} order.`);
+      if (!canRemoveLine(order.status)) {
+        throw new ActionError(`Cannot remove lines from a ${order.status} order.`);
+      }
+
+      // deleteMany with a compound where ensures the line both exists AND belongs
+      // to this order. Count === 0 means one or the other was false.
+      const deleted = await tx.orderLine.deleteMany({
+        where: { id: parsed.data.lineId, orderId: order.id },
+      });
+      if (deleted.count === 0) throw new ActionError("Line not found on this order.");
+
+      const lines = await tx.orderLine.findMany({
+        where: { orderId: order.id },
+        select: { priceCentsSnapshot: true, turnaroundDaysSnapshot: true },
+      });
+      const summary = computeOrderSummary(lines, order.createdAt);
+
+      await tx.order.update({ where: { id: order.id }, data: summary });
+    });
+  });
+
+  if (result.success) {
+    revalidatePath(`/orders/${parsed.data.orderId}`);
+    revalidatePath("/orders");
   }
-
-  const remaining = order.lines.filter((l) => l.id !== parsed.data.lineId);
-  if (remaining.length === order.lines.length) return fail("Line not found on this order.");
-
-  const summary = computeOrderSummary(remaining, order.createdAt);
-  await removeLineAndRecompute(order.id, parsed.data.lineId, summary);
-
-  revalidatePath(`/orders/${order.id}`);
-  revalidatePath("/orders");
-  return ok(undefined);
+  return result;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Status transitions: submit / complete / cancel. The domain layer owns the rule.
+//
+// Wrapped in a transaction so the line-count check used by canTransition (e.g.
+// "cannot SUBMIT with 0 lines") sees the same line set the status update will
+// commit against — preventing a race where the last line is removed between the
+// policy check and the status write.
 // ──────────────────────────────────────────────────────────────────────────────
 export async function transitionAction(input: { orderId: string; to: OrderStatus }): Promise<ActionResult> {
   const parsed = transitionSchema.safeParse(input);
-  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error.format()));
+  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error));
 
-  const order = await getOrder(parsed.data.orderId);
-  if (!order) return fail("Order not found.");
+  const result = await runTx(async () => {
+    await prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: parsed.data.orderId },
+        select: { id: true, status: true, _count: { select: { lines: true } } },
+      });
+      if (!order) throw new ActionError("Order not found.");
 
-  const check = canTransition(order.status as OrderStatus, parsed.data.to, {
-    lineCount: order.lines.length,
+      const check = canTransition(order.status, parsed.data.to, {
+        lineCount: order._count.lines,
+      });
+      if (!check.ok) throw new ActionError(check.reason);
+
+      await tx.order.update({ where: { id: order.id }, data: { status: parsed.data.to } });
+    });
   });
-  if (!check.ok) return fail(check.reason);
 
-  await setStatus(order.id, parsed.data.to);
-  revalidatePath(`/orders/${order.id}`);
-  revalidatePath("/orders");
-  return ok(undefined);
+  if (result.success) {
+    revalidatePath(`/orders/${parsed.data.orderId}`);
+    revalidatePath("/orders");
+    // Dashboard's draft/submitted counts depend on order status.
+    revalidatePath("/");
+  }
+  return result;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -150,16 +207,28 @@ export async function transitionAction(input: { orderId: string; to: OrderStatus
 // ──────────────────────────────────────────────────────────────────────────────
 export async function changePatientAction(input: { orderId: string; patientId: string }): Promise<ActionResult> {
   const parsed = changePatientSchema.safeParse(input);
-  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error.format()));
+  if (!parsed.success) return fail(undefined, toFieldErrors(parsed.error));
 
-  const order = await getOrder(parsed.data.orderId);
-  if (!order) return fail("Order not found.");
+  const result = await runTx(async () => {
+    await prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: parsed.data.orderId },
+        select: { status: true },
+      });
+      if (!order) throw new ActionError("Order not found.");
 
-  if (!canChangePatient(order.status as OrderStatus)) {
-    return fail(`Cannot change patient on a ${order.status} order.`);
+      if (!canChangePatient(order.status)) {
+        throw new ActionError(`Cannot change patient on a ${order.status} order.`);
+      }
+
+      await setPatient(parsed.data.orderId, parsed.data.patientId, tx);
+    });
+  });
+
+  if (result.success) {
+    revalidatePath(`/orders/${parsed.data.orderId}`);
+    // Both the old and new patient's detail pages render their order list.
+    revalidatePath("/patients", "layout");
   }
-
-  await setPatient(order.id, parsed.data.patientId);
-  revalidatePath(`/orders/${order.id}`);
-  return ok(undefined);
+  return result;
 }

@@ -31,3 +31,12 @@ export function toDateInputValue(date: Date | string | null | undefined): string
   const dd = String(d.getDate()).padStart(2, "0");
   return `${yyyy}-${mm}-${dd}`;
 }
+
+// Parses a YYYY-MM-DD string as LOCAL midnight. `new Date("1989-04-12")` parses
+// as UTC midnight, which then renders one day earlier in any negative-UTC
+// timezone — the classic "DOB shifts by a day" bug. Always use this for date-
+// only fields (dateOfBirth, etc.) where the calendar day is what we mean.
+export function parseLocalDate(s: string): Date {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}

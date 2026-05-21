@@ -43,7 +43,12 @@ export function NewOrderForm({ patients }: { patients: Patient[] }) {
     <form onSubmit={onSubmit} className="space-y-5 max-w-lg">
       <div className="space-y-1.5">
         <Label htmlFor="patient">Patient</Label>
-        <Select id="patient" value={patientId} onChange={(e) => setPatientId(e.target.value)}>
+        <Select
+          id="patient"
+          value={patientId}
+          onChange={(e) => setPatientId(e.target.value)}
+          autoFocus
+        >
           <option value="">Select a patient…</option>
           {patients.map((p) => (
             <option key={p.id} value={p.id}>

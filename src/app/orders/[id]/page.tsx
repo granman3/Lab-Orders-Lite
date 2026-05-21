@@ -11,7 +11,7 @@ import { formatCents, formatDate } from "@/lib/format";
 import {
   canAddLine,
   canChangePatient,
-  canEditOrder,
+  canRemoveLine,
   canTransition,
 } from "@/domain/order-policy";
 import type { OrderStatus } from "@/domain/types";
@@ -28,7 +28,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   if (!order) notFound();
 
   const status = order.status as OrderStatus;
-  const editable = canEditOrder(status);
+  // Each affordance is gated on its own policy check rather than a single
+  // editable flag — this keeps the UI honest if the policy ever fans out (e.g.
+  // a future status where patient is mutable but lines are locked).
+  const canAdd = canAddLine(status);
+  const canRemove = canRemoveLine(status);
+  const canPatient = canChangePatient(status);
   const lineCount = order.lines.length;
 
   // Compute which transitions are available right now, using the same domain rule
@@ -45,8 +50,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   }
 
   const [activeTests, patients] = await Promise.all([
-    canAddLine(status) ? listActiveLabTests() : Promise.resolve([]),
-    canChangePatient(status) ? listPatientsForSelect() : Promise.resolve([]),
+    canAdd ? listActiveLabTests() : Promise.resolve([]),
+    canPatient ? listPatientsForSelect() : Promise.resolve([]),
   ]);
 
   // Don't offer a test in the picker that's already on the order.
@@ -73,14 +78,25 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         actions={<StatusBadge status={status} />}
       />
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
+      {/* Stat strip — the four numbers the user looks for first, lifted up out
+          of the side card so they read at a glance on mobile and desktop. The
+          aside still carries the canonical Summary card because the redundancy
+          is worth it on a deep page like this. */}
+      <div className="mb-6 grid grid-cols-2 sm:grid-cols-4 gap-px overflow-hidden rounded-xl border border-border/60 bg-border/60">
+        <Stat label="Total" value={formatCents(order.totalCents)} />
+        <Stat label="Lines" value={`${lineCount}`} />
+        <Stat label="Ready by" value={formatDate(order.readyDate)} />
+        <Stat label="Last updated" value={formatDate(order.updatedAt)} />
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-[1fr_320px] lg:items-start">
         <section>
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0">
               <div>
                 <CardTitle>Lines</CardTitle>
                 <CardDescription>
-                  {editable
+                  {canAdd
                     ? "Each line snapshots the catalog test's price and turnaround at the moment it's added."
                     : "Locked — this order is no longer editable."}
                 </CardDescription>
@@ -90,7 +106,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               {order.lines.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   No lines yet.{" "}
-                  {editable
+                  {canAdd
                     ? "Add a test below to start building this order."
                     : "This order was finalized without any lines."}
                 </p>
@@ -103,7 +119,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                         <TableHead>Name</TableHead>
                         <TableHead className="text-right">Price</TableHead>
                         <TableHead className="text-right">Turnaround</TableHead>
-                        {editable ? <TableHead className="w-10" /> : null}
+                        {canRemove ? <TableHead className="w-10" /> : null}
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -117,7 +133,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                           <TableCell className="text-right tabular-nums">
                             {l.turnaroundDaysSnapshot} day{l.turnaroundDaysSnapshot === 1 ? "" : "s"}
                           </TableCell>
-                          {editable ? (
+                          {canRemove ? (
                             <TableCell className="text-right">
                               <RemoveLineButton orderId={order.id} lineId={l.id} />
                             </TableCell>
@@ -129,7 +145,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 </div>
               )}
 
-              {editable ? (
+              {canAdd ? (
                 <div className="pt-2">
                   {availableTests.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
@@ -147,7 +163,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             </CardContent>
           </Card>
 
-          {canChangePatient(status) && patients.length > 1 ? (
+          {canPatient && patients.length > 1 ? (
             <Card className="mt-4">
               <CardHeader>
                 <CardTitle className="text-base">Patient</CardTitle>
@@ -163,7 +179,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           ) : null}
         </section>
 
-        <aside className="space-y-4">
+        {/* Sticky on desktop so the action buttons stay reachable while
+            scrolling a long line table. self-start keeps the aside from
+            stretching to match the section's height. */}
+        <aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Summary</CardTitle>
@@ -203,10 +222,19 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   );
 }
 
+function Stat({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="bg-card px-4 py-3">
+      <p className="text-xs text-muted-foreground uppercase tracking-wide">{label}</p>
+      <p className="mt-1 text-lg font-medium tabular-nums">{value}</p>
+    </div>
+  );
+}
+
 function Row({ label, value, muted }: { label: string; value: React.ReactNode; muted?: boolean }) {
   return (
     <div className="flex justify-between">
-      <span className={muted ? "text-muted-foreground" : "text-muted-foreground"}>{label}</span>
+      <span className="text-muted-foreground">{label}</span>
       <span className={muted ? "text-muted-foreground tabular-nums" : "font-medium tabular-nums"}>{value}</span>
     </div>
   );

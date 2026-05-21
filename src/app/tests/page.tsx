@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Plus } from "lucide-react";
+import { FlaskConical, Plus } from "lucide-react";
 import { listLabTests } from "@/data/tests";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -28,12 +28,13 @@ export default async function TestsPage() {
 
       {tests.length === 0 ? (
         <EmptyState
+          icon={<FlaskConical className="h-5 w-5" />}
           title="No tests in the catalog yet"
           description="Add a test so it can be added to orders."
           action={<Button asChild><Link href="/tests/new">Add test</Link></Button>}
         />
       ) : (
-        <div className="rounded-lg border">
+        <div className="rounded-lg border overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>

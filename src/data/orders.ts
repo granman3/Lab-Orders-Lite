@@ -1,5 +1,10 @@
 import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import type { OrderStatus } from "@/domain/types";
+
+// Read-side helpers used by Server Components. Mutations that need atomicity (line
+// adds/removes, status transitions, patient changes) run inside interactive
+// transactions in the Server Actions and call tx.* directly.
 
 interface OrderListFilter {
   patientId?: string;
@@ -36,48 +41,12 @@ export function createDraftOrder(patientId: string) {
   });
 }
 
-interface LineSnapshot {
-  labTestId: string;
-  testCodeSnapshot: string;
-  testNameSnapshot: string;
-  priceCentsSnapshot: number;
-  turnaroundDaysSnapshot: number;
-}
-
-// Single transactional shape used by every line mutation. The order's persisted
-// totals must stay in lockstep with its line set, so we always recompute and write
-// them in the same transaction.
-interface UpdatedTotals {
-  totalCents: number;
-  readyDate: Date | null;
-}
-
-export function addLineAndRecompute(
+// Optionally joins the caller's transaction; falls back to the singleton client
+// for standalone use. The action layer always passes a tx for status-gated writes.
+export function setPatient(
   orderId: string,
-  snapshot: LineSnapshot,
-  totals: UpdatedTotals,
+  patientId: string,
+  client: Prisma.TransactionClient | typeof prisma = prisma,
 ) {
-  return prisma.$transaction([
-    prisma.orderLine.create({ data: { orderId, ...snapshot } }),
-    prisma.order.update({ where: { id: orderId }, data: totals }),
-  ]);
-}
-
-export function removeLineAndRecompute(
-  orderId: string,
-  lineId: string,
-  totals: UpdatedTotals,
-) {
-  return prisma.$transaction([
-    prisma.orderLine.delete({ where: { id: lineId } }),
-    prisma.order.update({ where: { id: orderId }, data: totals }),
-  ]);
-}
-
-export function setStatus(orderId: string, status: OrderStatus) {
-  return prisma.order.update({ where: { id: orderId }, data: { status } });
-}
-
-export function setPatient(orderId: string, patientId: string) {
-  return prisma.order.update({ where: { id: orderId }, data: { patientId } });
+  return client.order.update({ where: { id: orderId }, data: { patientId } });
 }

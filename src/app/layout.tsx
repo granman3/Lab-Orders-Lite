@@ -26,9 +26,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={`${sans.variable} ${display.variable}`}>
       <body className="font-sans min-h-screen bg-background text-foreground antialiased">
         <Sidebar />
-        {/* lg:pl-16 reserves the collapsed rail width so the expanded sidebar
-            overlays the page instead of shifting content when hovered. */}
-        <div className="min-h-screen lg:pl-16">
+        {/* lg:pl-60 reserves space for the permanent expanded sidebar. */}
+        <div className="min-h-screen lg:pl-60">
           <MobileTopBar />
           <main className="px-6 lg:px-10 py-8 lg:py-10 max-w-[1280px]">
             {children}

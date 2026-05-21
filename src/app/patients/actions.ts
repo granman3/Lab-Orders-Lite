@@ -1,26 +1,24 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 import { patientSchema, type PatientInput } from "@/schemas/patient";
 import { createPatient, updatePatient } from "@/data/patients";
-import { type ActionResult, fail, ok } from "@/lib/action-result";
-
-function toFieldErrors(zodFormatted: Record<string, unknown>): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const [key, value] of Object.entries(zodFormatted)) {
-    if (key === "_errors") continue;
-    const errs = (value as { _errors?: string[] })?._errors;
-    if (errs && errs.length > 0) out[key] = errs;
-  }
-  return out;
-}
+import {
+  type ActionResult,
+  fail,
+  isRedirectError,
+  mapPrismaError,
+  ok,
+  toFieldErrors,
+} from "@/lib/action-result";
+import { parseLocalDate } from "@/lib/format";
 
 function normalize(input: PatientInput) {
   return {
     firstName: input.firstName.trim(),
     lastName: input.lastName.trim(),
-    dateOfBirth: new Date(input.dateOfBirth),
+    // Local midnight, not UTC — see parseLocalDate's doc comment for why.
+    dateOfBirth: parseLocalDate(input.dateOfBirth),
     email: input.email ? input.email.trim() : null,
     phone: input.phone ? input.phone.trim() : null,
   };
@@ -29,13 +27,20 @@ function normalize(input: PatientInput) {
 export async function createPatientAction(input: PatientInput): Promise<ActionResult<{ id: string }>> {
   const parsed = patientSchema.safeParse(input);
   if (!parsed.success) {
-    return fail(undefined, toFieldErrors(parsed.error.format()));
+    return fail(undefined, toFieldErrors(parsed.error));
   }
 
-  const patient = await createPatient(normalize(parsed.data));
-  revalidatePath("/patients");
-  revalidatePath("/");
-  return ok({ id: patient.id });
+  try {
+    const patient = await createPatient(normalize(parsed.data));
+    revalidatePath("/patients");
+    revalidatePath("/");
+    return ok({ id: patient.id });
+  } catch (error) {
+    if (isRedirectError(error)) throw error;
+    const mapped = mapPrismaError(error);
+    if (mapped) return mapped as ActionResult<{ id: string }>;
+    throw error;
+  }
 }
 
 export async function updatePatientAction(
@@ -44,18 +49,18 @@ export async function updatePatientAction(
 ): Promise<ActionResult<{ id: string }>> {
   const parsed = patientSchema.safeParse(input);
   if (!parsed.success) {
-    return fail(undefined, toFieldErrors(parsed.error.format()));
+    return fail(undefined, toFieldErrors(parsed.error));
   }
 
-  await updatePatient(id, normalize(parsed.data));
-  revalidatePath("/patients");
-  revalidatePath(`/patients/${id}`);
-  return ok({ id });
-}
-
-// Thin "I'm done, navigate" helper for forms that don't need to render result-side UI.
-export async function createPatientThenRedirect(input: PatientInput): Promise<ActionResult<{ id: string }>> {
-  const result = await createPatientAction(input);
-  if (result.success) redirect(`/patients/${result.data.id}`);
-  return result;
+  try {
+    await updatePatient(id, normalize(parsed.data));
+    revalidatePath("/patients");
+    revalidatePath(`/patients/${id}`);
+    return ok({ id });
+  } catch (error) {
+    if (isRedirectError(error)) throw error;
+    const mapped = mapPrismaError(error);
+    if (mapped) return mapped as ActionResult<{ id: string }>;
+    throw error;
+  }
 }

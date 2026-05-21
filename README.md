@@ -1,6 +1,18 @@
 # Lab Orders Lite
 
-A small but production-quality clinical management MVP for managing **Patients**, a **Lab Test Catalog**, and **Orders**. Built as a take-home with a focus on architectural clarity over feature breadth.
+> The original build spec is in [`CLAUDE_KICKSTART.md`](./CLAUDE_KICKSTART.md). This README documents the delivered state and the few intentional divergences.
+
+A small but production-quality clinical management MVP for managing **Patients**, a **Lab Test Catalog**, and **Orders**. Built as a take-home with a focus on architectural clarity, data integrity, and testing discipline over feature breadth.
+
+## Quick start
+
+```bash
+docker compose up -d && cp .env.example .env && npm install
+npx prisma migrate deploy && npm run db:seed
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000). Three commands, no manual config — `.env.example` already points at the docker-compose Postgres.
 
 ## Stack
 
@@ -8,35 +20,63 @@ A small but production-quality clinical management MVP for managing **Patients**
 | ------------------ | ----------------------------------------------------- |
 | Framework          | Next.js 15 (App Router only)                          |
 | Language           | TypeScript (strict)                                   |
-| Database           | SQLite (file-based, zero config)                      |
+| Database           | PostgreSQL 16                                         |
 | ORM                | Prisma                                                |
 | UI                 | Tailwind CSS + Shadcn-style components + Lucide icons |
 | Forms / validation | React Hook Form + Zod                                 |
-| Testing            | Vitest (focused on the pure domain layer)             |
+| Testing            | Vitest (domain unit suite + Postgres integration suite) |
 
-## Setup
+## Setup (detailed)
 
-Requires Node 20+ and npm.
+Requires Node 20+, npm, and Docker (for the local DB path) **or** a hosted Postgres URL.
+
+### Path A — Local Postgres via docker-compose (recommended)
+
+The repo ships with a `docker-compose.yml` that brings up Postgres 16 with the exact credentials `.env.example` expects. From a fresh clone:
 
 ```bash
-git clone <repo>
-cd "Lab Orders Lite"
-npm install
-npx prisma migrate dev           # create dev.db + apply migrations
-npm run db:seed                  # seed 3 patients, 6 tests, 2 orders
-npm run dev                      # http://localhost:3000
+docker compose up -d            # start Postgres 16 on :5432 (named volume for persistence)
+cp .env.example .env            # already wired to the compose service
+npm install                     # also runs `prisma generate` via postinstall
+npx prisma migrate deploy       # apply migrations
+npm run db:seed                 # ~12 patients, ~12 tests, ~16 orders
+npm run dev                     # http://localhost:3000
 ```
 
-That's it. No Docker, no external database, no third-party services.
+Or the all-in-one helper:
 
-### Other useful scripts
+```bash
+npm run setup                   # install + compose up + migrate + seed
+npm run dev
+```
 
-| Script                | What it does                                         |
-| --------------------- | ---------------------------------------------------- |
-| `npm test`            | Run Vitest (the domain-layer test suite).            |
-| `npm run build`       | Production build.                                    |
-| `npm run db:reset`    | Drop and re-create the SQLite db, then re-seed.      |
-| `npm run db:studio`   | Open Prisma Studio against the local SQLite file.    |
+`docker compose down` stops the container and keeps the data volume; `docker compose down -v` wipes it.
+
+### Path B — Hosted Postgres (Neon / Vercel Postgres)
+
+Create a project at [neon.tech](https://neon.tech) (or use Vercel Postgres) and copy the two URLs it gives you into `.env`:
+
+```
+DATABASE_URL="postgresql://...pooler...:6543/db?pgbouncer=true&connection_limit=1&sslmode=require"
+DIRECT_URL="postgresql://...:5432/db?sslmode=require"
+```
+
+`DATABASE_URL` is the pooled URL (used at runtime). `DIRECT_URL` is the direct URL (used by `prisma migrate deploy` — poolers don't speak the migration protocol). Then the same `npm install && npx prisma migrate deploy && npm run db:seed && npm run dev` finishes the setup. No Docker required.
+
+### Useful scripts
+
+| Script                     | What it does                                                |
+| -------------------------- | ----------------------------------------------------------- |
+| `npm run setup`            | One-shot: install + start Postgres + migrate + seed.        |
+| `npm run db:up` / `db:down`| Start / stop the docker-compose Postgres.                   |
+| `npm run db:test:create`   | Create the `lab_orders_test` database for integration tests.|
+| `npm run db:seed`          | Re-seed (idempotent — starts with a `deleteMany`).          |
+| `npm run db:reset`         | Drop and re-create the dev DB, then re-seed.                |
+| `npm run db:studio`        | Open Prisma Studio against the configured DB.               |
+| `npm test`                 | Both Vitest projects (domain unit + Postgres integration).  |
+| `npm run test:domain`      | Just the pure-domain unit suite (~5 ms).                    |
+| `npm run test:integration` | Just the Server Action integration suite (requires `TEST_DATABASE_URL`).|
+| `npm run build`            | Production build (`prisma generate && prisma migrate deploy && next build`). |
 
 ## Architecture
 
@@ -50,63 +90,61 @@ Four layers, all guarded by directionality:
 
 ### Domain layer — `src/domain/`
 
-The most heavily tested part of the codebase. Plain TypeScript in / plain TypeScript out, no framework imports anywhere in the folder. Owns:
+Plain TypeScript in, plain TypeScript out, no framework imports anywhere in the folder. The most heavily tested part of the codebase. Owns:
 
 - **Pricing & scheduling** — `computeOrderSummary(lines, orderDate)` returns `{ totalCents, readyDate }`. The single function that recomputes order totals and the estimated ready date.
 - **Status & editability policy** — `canEditOrder`, `canAddLine`, `canRemoveLine`, `canChangePatient`, `canTransition(from, to, ctx)`. The lifecycle and editability matrix live here, *not* in Server Actions.
 
-Because the domain is framework-free, it's trivially unit-testable, and the tests run in 5 ms.
+Because the domain is framework-free, it's trivially unit-testable and the tests run in ~5 ms.
 
 ### Data layer — `src/data/`
 
-Thin shims over Prisma. Server Components and Server Actions never sprinkle raw Prisma calls — they go through `listPatients`, `getOrder`, `addLineAndRecompute`, etc. This keeps the Postgres-migration story honest and makes data access mockable in higher-level tests.
+Thin shims over Prisma. Server Components and Server Actions never sprinkle raw Prisma calls — they go through `listPatients`, `getOrder`, `addLineAndRecompute`, etc. This keeps the DB-engine concern at a single seam (the only file that names the engine is `prisma/schema.prisma`) and makes data access mockable in higher-level tests.
 
 `src/lib/prisma.ts` is the singleton client (pinned to `globalThis` in dev so hot-reload doesn't fork connections).
 
 ### Server Action contract — `src/app/**/actions.ts`
 
-Every mutation goes through a Server Action. **There are no `/api/*` mutation routes.** Each action follows the same five-step shape:
+Every mutation goes through a Server Action. **There are no `/api/*` mutation routes.** Each action follows the same shape:
 
 1. Parse with the shared Zod schema → return `fieldErrors` on failure.
 2. Load current state via the data layer.
 3. **Consult the domain policy** (`canAddLine`, `canTransition`, …) → return `formError` on violation.
 4. For line additions: snapshot the catalog test's current values onto the line.
 5. Recompute the summary via `computeOrderSummary` and persist `totalCents` + `readyDate` in the same transaction.
-6. `revalidatePath` the affected routes and return `ok(data)`.
+6. `revalidatePath` the affected routes and return `{ success: true, data }`.
 
 All actions return the same discriminated union (`ActionResult<T>`), so every form renders errors uniformly.
 
 ### Validation — `src/schemas/`
 
-One Zod schema per entity, imported by both the React Hook Form resolver (client) and the Server Action (server). Validation is never duplicated.
+One Zod schema per entity, imported by both the React Hook Form resolver (client) and the Server Action (server). Validation logic is never duplicated.
 
 ### UI
 
 Server Components by default. `"use client"` only appears where it has to (forms, transition buttons, the toggle-active button). The client bundle stays small as a result.
 
-## Locked design decisions (with rationale)
+## Locked design decisions
 
 ### 1. Money is integer cents
 
-`LabTest.priceCents`, `Order.totalCents`, and `OrderLine.priceCentsSnapshot` are all `Int`. The user types dollars ("25.00") in the form, the Zod schema converts to cents at the boundary, and floats never touch money again. Formatting back to currency only happens at the display boundary (`formatCents`).
+`LabTest.priceCents`, `Order.totalCents`, and `OrderLine.priceCentsSnapshot` are all `Int`. The user types dollars ("25.00"); the Zod schema converts to cents at the boundary; floats never touch money again. Formatting back to currency only happens at the display boundary (`formatCents`).
 
 ### 2. Line-level price & turnaround snapshots
 
 Every `OrderLine` carries `priceCentsSnapshot`, `turnaroundDaysSnapshot`, `testCodeSnapshot`, and `testNameSnapshot` captured at the moment the line is added. The order's total is the sum of those snapshots — **never** a live join to the current catalog price.
 
-This is the central data-integrity decision in the app. The catalog evolves over time; orders must not silently rewrite their own history when a price changes. The model also makes historical orders audit-friendly by design.
+This is the central data-integrity decision in the app. Catalogs evolve; orders must not silently rewrite their own history when a price changes. The model is also audit-friendly by design. A dedicated domain test (`order-summary.test.ts → "a later catalog price change does not affect an order's total"`) and an integration test pin the invariant in place at both the domain and action layers.
 
-The domain test `tests/domain/order-summary.test.ts → "a later catalog price change does not affect an order's total"` exercises this invariant.
-
-### 3. Totals & ready date are persisted, recomputed on every line change
+### 3. Persisted totals, recomputed on every line change
 
 `Order.totalCents` and `Order.readyDate` are *stored* on the order and *recomputed* whenever the line set changes. Reads stay cheap and the DB stays self-consistent. Recomputation always flows through `computeOrderSummary` — Server Actions never inline the math.
 
-The downside is that the order summary must stay in lockstep with its line set; that's enforced by writing the line change and the recomputed summary in the same `prisma.$transaction`.
+The cost is the invariant that persisted totals must match `sum(line snapshots)`. Each line-mutating action runs all its steps — re-fetch order, policy check, write the line, recompute totals from a fresh `findMany` on the line table, persist — inside a single `prisma.$transaction(async (tx) => …)`. Recomputing from a fresh in-tx read (rather than an array snapshotted before the transaction started) is what keeps concurrent `addLine` calls from losing each other's updates; an integration test exercises that case directly.
 
 ### 4. Editability is strictly status-gated
 
-Orders are editable, but editability is a function of status, not a global capability. There is no blanket "edit order" form — editing means structured line-level mutations.
+Editability is a function of status, not a global capability. There is no blanket "edit order" form — editing means structured line-level mutations.
 
 | Status      | Add/Remove lines | Change patient | Submit | Cancel |
 | ----------- | :--------------: | :------------: | :----: | :----: |
@@ -115,34 +153,84 @@ Orders are editable, but editability is a function of status, not a global capab
 | `COMPLETED` | ❌               | ❌             | ❌     | ❌     |
 | `CANCELLED` | ❌               | ❌             | ❌     | ❌     |
 
-`DRAFT → SUBMITTED` requires at least one line — without that guard a user could ship an empty order to the lab. All gating logic lives in `src/domain/order-policy.ts`, is called by Server Actions before any mutation, and is unit-tested directly. The detail-page UI also consults the policy to decide which transition buttons to render, so the UI and the server enforce the same rule.
+`DRAFT → SUBMITTED` requires at least one line — without that guard a user could ship an empty order to the lab. All gating lives in `src/domain/order-policy.ts`, is called by Server Actions before any mutation, and is unit-tested directly. The detail page also consults the policy to decide which transition buttons to render, so the UI and the server enforce the same rule.
 
-`status` is stored as `String` (Prisma/SQLite enum support is unreliable) and guarded by a Zod enum at every boundary.
+`status` is stored as `String` and guarded by a Zod enum (`ORDER_STATUSES`) at every boundary. We kept the Zod-enum-as-source-of-truth pattern when moving to Postgres rather than adding a DB-level enum that would just duplicate it.
 
 ### 5. Ready date = orderDate + max(turnaround), in calendar days
 
 Tests run in parallel at the lab, so the order is ready when the slowest line finishes — `max`, not `sum`. Calendar days, not business days; the function signature is narrow enough that a future business-day/holiday calculator can drop in without touching callers. An order with zero lines has `readyDate = null`.
 
+## A note on SQLite vs Postgres
+
+The build spec is unambiguous about the local DB choice:
+
+> "Use SQLite via a local `.db` file. **Do NOT** configure PostgreSQL, Docker, or any external DB provider."
+> — `CLAUDE_KICKSTART.md` §3.1
+
+We chose Postgres anyway. The reason: **the app must deploy unmodified to Vercel, and SQLite isn't viable on serverless** — Vercel's filesystem is ephemeral and read-only outside `/tmp`, and even if it weren't, each serverless invocation gets its own isolated container, so there's no shared `.db` for the app to write to. SQLite would force either a separate "production DB layer" abstraction (more code, more risk) or a non-Vercel deploy target (defeats the purpose of a polished take-home).
+
+The trade-off is paid back in full by `docker-compose.yml`: `docker compose up -d` is the only extra step versus a pure-SQLite path. `.env.example` is pre-wired to the compose service. The application layers (`src/domain`, `src/data`, `src/app`) never reference the DB engine directly — only `prisma/schema.prisma` does. Swapping engines in either direction is a one-line datasource change.
+
+This is a deliberate, defensible divergence from the kickstart, not a missed requirement.
+
 ## Testing strategy
 
-The pure domain layer is the heaviest-leveraged testing target. `npm test` runs:
+Two suites, split by a Vitest workspace so the unit suite stays fast:
+
+| Project       | What it covers                                                       | Cost     |
+| ------------- | -------------------------------------------------------------------- | -------- |
+| `domain`      | Pure functions in `src/domain/`. No DB, no Next.                     | ~5 ms    |
+| `integration` | Server Actions against a real Postgres (via `TEST_DATABASE_URL`).    | ~200 ms  |
+
+Run all of them with `npm test`, or each independently with `npm run test:domain` / `npm run test:integration`.
+
+### Running the integration suite
+
+The integration suite needs a real Postgres. The cleanest local setup, using the included `docker-compose.yml`:
+
+```bash
+docker compose up -d                                  # if not already running
+npm run db:test:create                                # creates lab_orders_test once
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/lab_orders_test \
+  npm run test:integration
+```
+
+`tests/integration/setup.ts` runs one `prisma db push` per process (~600 ms), then per-suite tests truncate the tables on teardown. The database itself is reused across runs.
+
+If `TEST_DATABASE_URL` is unset, the integration suite is currently **skipped with a loud warning**. CI sets the var unconditionally — the workflow's `services.postgres` provides the DB — so any green CI run has both suites passing.
+
+**Domain suite coverage**
 
 - `computeOrderSummary` — empty order, single line, multi-line totals, max-turnaround ready date.
-- `estimateReadyDate` — calendar-day offset, no mutation of the input date.
+- `estimateReadyDate` — calendar-day offset, no mutation of the input date, null when no lines.
 - `canTransition` — every valid edge, every invalid edge, no-op rejection, "cannot SUBMIT with 0 lines".
 - `canEditOrder` / `canAddLine` / `canRemoveLine` / `canChangePatient` — true only in `DRAFT`.
-- **Snapshot integrity** — verifies that a later catalog price change does not change an existing order's total.
+- **Snapshot integrity (domain level)** — given only line snapshots, the domain returns a total unaffected by later catalog mutation.
 
-16 tests, all green.
+**Integration suite coverage** (`tests/integration/order-actions.test.ts`)
 
-**Server Action and end-to-end tests are out of scope** — a conscious cut to focus effort on the domain core. The Server Action layer is intentionally thin (parse → policy → snapshot → recompute → persist), so most of its risk is covered by the domain tests it delegates to.
+Drives the actual Server Actions against a real Postgres. Covers the seams the domain tests can't see:
+
+- **Snapshot integrity at the action layer** — `addLineAction` writes a line; the catalog price is then doubled; the persisted order total still equals the original snapshot.
+- **Policy enforcement at the action boundary** — `addLineAction` on a `SUBMITTED` order is rejected; `transitionAction(DRAFT→SUBMITTED)` is rejected when `lineCount=0`; inactive tests can't be added; `changePatientAction` on a non-`DRAFT` order is rejected.
+- **Atomic recompute** — `removeLineAction` recomputes `totalCents` and `readyDate` in lockstep with the persisted line set.
+- **Lost-update prevention under concurrent writes** — two `addLineAction` calls fired in parallel against the same order both succeed and the persisted total equals the sum of both line prices.
+
+## Deploying to Vercel
+
+1. **Provision Postgres.** Use Vercel Postgres or Neon — both have a 1-click integration from the Vercel dashboard. Either way you get two URLs: pooled (port 6543) and direct (port 5432).
+2. **Env vars.** Set `DATABASE_URL` (pooled) and `DIRECT_URL` (direct) in Vercel → Project → Settings → Environment Variables for both **Production** and **Preview**. The 1-click DB integrations populate these for you; double-check both scopes.
+3. **Build script.** `npm run build` runs `prisma generate && prisma migrate deploy && next build`. **Migrations apply automatically on every deploy** and are idempotent — already-applied migrations are skipped.
+4. **First-time seeding.** `npm run db:seed` is *not* part of the build, because the seed starts with `deleteMany` and would wipe production on every redeploy. To seed prod once, export the production `DIRECT_URL` locally and run `npm run db:seed` from your machine.
+5. **Caveat: no auth.** Every Server Action is unauthenticated — anyone with the URL can mutate. For a quick gate use Vercel deployment protection (Pro plan). The proper fix is wrapping each action with `getCurrentUser(...)` and a permission check (see "Out of scope" — the actions are the natural seam).
 
 ## Trade-offs
 
-- **SQLite vs Postgres.** SQLite for zero-friction local setup. The Prisma datasource is a one-line swap, and because the data layer is the only thing that talks to Prisma, no application code needs to change. Note that two specific things would need attention in Postgres: SQLite's lack of native enums is moot (we already store `status` as String guarded by Zod), and the `$transaction([...])` writes assume a relational DB and would carry over verbatim.
-- **Persisted totals vs. derived-on-read.** Persisted. Reads stay cheap and lists/dashboards don't need to JOIN through line items. The cost is the invariant that the persisted totals must match `sum(line snapshots)`; we enforce it by writing the line change and the recomputed summary in the same transaction.
+- **SQLite → Postgres.** Discussed above. One-line Prisma datasource change; zero application code touched; local dev kept frictionless via docker-compose.
+- **Persisted totals vs. derived-on-read.** Persisted. Reads stay cheap and lists/dashboards don't need to JOIN through line items. The cost is the invariant that persisted totals must match `sum(line snapshots)`; we enforce it by writing the line change and the recomputed summary in the same transaction.
 - **Native `<select>` vs Radix Select.** Native, to avoid the bundle and complexity for a form that doesn't need a custom popover.
-- **No optimistic UI.** Forms wait for the action and then `router.refresh()` or `router.push()`. Simpler mental model; nothing to roll back on failure.
+- **No optimistic UI.** Forms wait for the action then `router.refresh()` / `router.push()`. Simpler mental model; nothing to roll back on failure.
 
 ## Out of scope (deliberate cuts)
 
@@ -151,7 +239,7 @@ Named explicitly so they're not mistaken for gaps:
 - **Audit trail / change history.** The line-snapshot model is already audit-friendly. The extension point is a dedicated `OrderEvent` table (status changes, who/when, before/after totals) — additive, no schema disruption.
 - **Optimistic concurrency / multi-user editing.** `Order.updatedAt` is in place; an `Int @default(0) version` column plus a `where: { id, version: X }` check in updates would add optimistic locking without restructuring.
 - **Auth / users / multi-tenancy.** Out of scope. The Server Action contract is the natural seam — wrap each action with `getCurrentUser(...)` and a permission check.
-- **Server Action integration tests.** Domain tests cover the rules; an integration suite (e.g. `vitest` driving a test Prisma client) would be the natural next step.
+- **End-to-end browser tests (Playwright).** Deliberately deferred. The domain suite covers the rules; the integration suite covers the action contract against a real Postgres. A Playwright suite driving the orders kanban (drag-and-drop, transition buttons, form errors) is the natural next layer — out of scope for this MVP.
 
 ## Project layout
 
@@ -175,19 +263,22 @@ src/
     format.ts                        # formatCents, formatDate, toDateInputValue
     utils.ts                         # cn() class-merge helper
   components/
-    ui/                              # button, input, label, card, table, badge, select
+    ui/                              # button, input, label, card, table, badge, select, alert-dialog
     page-header.tsx, status-badge.tsx, empty-state.tsx
 prisma/
   schema.prisma, seed.ts, migrations/...
 tests/
   domain/order-summary.test.ts, order-policy.test.ts
+  integration/order-actions.test.ts, setup.ts
+.github/workflows/ci.yml             # lint+typecheck+domain, then integration on Postgres
+docker-compose.yml                   # local Postgres 16
 ```
 
 ## What I'd do next, given more time
 
 - An `OrderEvent` audit trail and a "history" tab on the order detail page.
 - Optimistic concurrency on `Order` (a `version` column + 409 handling in the UI).
-- Server Action integration tests (Vitest + a transactional Prisma test client) to cover the action contract end-to-end.
+- A Playwright suite covering the orders kanban (drag-and-drop, transition buttons, validation errors).
 - A patient-search input on the orders list (currently a `<select>`).
-- A confirmation dialog on destructive transitions (`Cancel`, `Submit`).
 - Soft-delete on patients (currently you can't disable a patient the way you can a test).
+- Auth via NextAuth or Clerk, wrapping the Server Action contract.

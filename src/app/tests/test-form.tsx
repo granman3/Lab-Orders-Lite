@@ -7,21 +7,31 @@ import { useState, useTransition } from "react";
 import { labTestSchema, type LabTestInput } from "@/schemas/test";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Field } from "@/components/form-field";
 import type { ActionResult } from "@/lib/action-result";
 
 interface TestFormProps {
   action: (input: LabTestInput) => Promise<ActionResult<{ id: string }>>;
+  defaultValues?: Partial<LabTestInput>;
 }
 
-export function TestForm({ action }: TestFormProps) {
+export function TestForm({ action, defaultValues }: TestFormProps) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [formError, setFormError] = useState<string | undefined>();
 
+  // Only autofocus on create — edit pages should keep page header visible.
+  const firstFieldAutoFocus = !defaultValues;
+
   const form = useForm<LabTestInput>({
     resolver: zodResolver(labTestSchema),
-    defaultValues: { code: "", name: "", priceDollars: "", turnaroundDays: 1, active: true },
+    defaultValues: {
+      code: defaultValues?.code ?? "",
+      name: defaultValues?.name ?? "",
+      priceDollars: defaultValues?.priceDollars ?? "",
+      turnaroundDays: defaultValues?.turnaroundDays ?? 1,
+      active: defaultValues?.active ?? true,
+    },
   });
 
   function onSubmit(values: LabTestInput) {
@@ -41,21 +51,34 @@ export function TestForm({ action }: TestFormProps) {
     });
   }
 
+  // Code field is uppercase by both styling AND value — the styling alone left
+  // lowercase characters in the form state, which the Zod regex then rejected
+  // with a confusing "must be uppercase" error even though the input *looked*
+  // uppercase. setValueAs normalizes on every keystroke.
+  const codeRegister = form.register("code", {
+    setValueAs: (v: unknown) => (typeof v === "string" ? v.toUpperCase() : v),
+  });
+
   return (
     <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5 max-w-lg">
       <div className="grid grid-cols-1 sm:grid-cols-[1fr_2fr] gap-4">
-        <Field label="Code" error={form.formState.errors.code?.message}>
-          <Input placeholder="e.g. CBC" {...form.register("code")} className="uppercase" />
+        <Field label="Code" required error={form.formState.errors.code?.message}>
+          <Input
+            placeholder="e.g. CBC"
+            {...codeRegister}
+            className="uppercase"
+            autoFocus={firstFieldAutoFocus}
+          />
         </Field>
-        <Field label="Name" error={form.formState.errors.name?.message}>
+        <Field label="Name" required error={form.formState.errors.name?.message}>
           <Input placeholder="e.g. Complete Blood Count" {...form.register("name")} />
         </Field>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <Field label="Price (USD)" error={form.formState.errors.priceDollars?.message}>
+        <Field label="Price (USD)" required error={form.formState.errors.priceDollars?.message}>
           <Input placeholder="25.00" {...form.register("priceDollars")} inputMode="decimal" />
         </Field>
-        <Field label="Turnaround (days)" error={form.formState.errors.turnaroundDays?.message}>
+        <Field label="Turnaround (days)" required error={form.formState.errors.turnaroundDays?.message}>
           <Input type="number" min={0} step={1} {...form.register("turnaroundDays")} />
         </Field>
       </div>
@@ -73,23 +96,5 @@ export function TestForm({ action }: TestFormProps) {
         </Button>
       </div>
     </form>
-  );
-}
-
-function Field({
-  label,
-  error,
-  children,
-}: {
-  label: string;
-  error?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <Label>{label}</Label>
-      {children}
-      {error ? <p className="text-sm text-destructive">{error}</p> : null}
-    </div>
   );
 }

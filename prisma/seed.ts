@@ -2,6 +2,13 @@ import { PrismaClient, type LabTest } from "@prisma/client";
 
 const prisma = new PrismaClient();
 
+// Parse YYYY-MM-DD as local midnight so dates render as the intended calendar
+// day in every timezone (UTC parsing would shift backwards in negative offsets).
+function parseLocalDate(s: string): Date {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
 // Deterministic seed — every fresh setup gets the same demo data so the app is
 // usable the moment it boots. Heavier than the brief asks for, on purpose:
 // the Kanban needs cards in every column to be worth looking at.
@@ -28,7 +35,7 @@ async function main() {
       { firstName: "Lina", lastName: "Petrov", dateOfBirth: "1992-10-17", email: "lina.petrov@example.com", phone: "555-0931" },
     ].map((p) =>
       prisma.patient.create({
-        data: { ...p, dateOfBirth: new Date(p.dateOfBirth) },
+        data: { ...p, dateOfBirth: parseLocalDate(p.dateOfBirth) },
       }),
     ),
   );

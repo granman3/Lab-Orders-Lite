@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Plus } from "lucide-react";
+import { Plus, Users } from "lucide-react";
 import { listPatients } from "@/data/patients";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -26,6 +26,7 @@ export default async function PatientsPage() {
 
       {patients.length === 0 ? (
         <EmptyState
+          icon={<Users className="h-5 w-5" />}
           title="No patients yet"
           description="Add your first patient to start creating orders."
           action={
@@ -35,7 +36,7 @@ export default async function PatientsPage() {
           }
         />
       ) : (
-        <div className="rounded-lg border">
+        <div className="rounded-lg border overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>

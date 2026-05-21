@@ -32,7 +32,7 @@ export default async function PatientDetailPage({ params }: { params: Promise<{ 
             defaultValues={{
               firstName: patient.firstName,
               lastName: patient.lastName,
-              dateOfBirth: toDateInputValue(patient.dateOfBirth) as unknown as string,
+              dateOfBirth: toDateInputValue(patient.dateOfBirth),
               email: patient.email ?? "",
               phone: patient.phone ?? "",
             }}

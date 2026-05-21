@@ -1,70 +1,165 @@
 import Link from "next/link";
-import { ClipboardList, FlaskConical, Users } from "lucide-react";
+import { Activity, ClipboardList, FlaskConical, Plus, Users } from "lucide-react";
 import { prisma } from "@/lib/prisma";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { getDashboardCounts } from "@/data/dashboard";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { PageHeader } from "@/components/page-header";
+import { EmptyState } from "@/components/empty-state";
+import { StatusBadge } from "@/components/status-badge";
+import { formatCents, formatDate } from "@/lib/format";
+import type { OrderStatus } from "@/domain/types";
+
+export const dynamic = "force-dynamic";
 
 export default async function DashboardPage() {
-  const [patientCount, testCount, orderCount, draftCount, submittedCount] = await Promise.all([
-    prisma.patient.count(),
-    prisma.labTest.count({ where: { active: true } }),
-    prisma.order.count(),
-    prisma.order.count({ where: { status: "DRAFT" } }),
-    prisma.order.count({ where: { status: "SUBMITTED" } }),
-  ]);
+  const counts = await getDashboardCounts();
+
+  // TODO: lift into data layer (`listRecentOrders`) once Stream C's data-layer
+  // edits land. Inlined here to keep the dashboard self-contained for one read.
+  const recentOrders = await prisma.order.findMany({
+    orderBy: { updatedAt: "desc" },
+    take: 5,
+    include: { patient: true },
+  });
 
   return (
     <div>
       <PageHeader
         eyebrow="Dashboard"
         title="Lab Orders Lite"
-        description="Manage patients, the lab test catalog, and orders. Built as a take-home MVP — small, but production-quality."
+        description="Patients, the lab test catalog, and the orders pipeline — at a glance."
+        actions={
+          <Button asChild>
+            <Link href="/orders/new"><Plus className="h-4 w-4" />New order</Link>
+          </Button>
+        }
       />
 
-      <div className="grid gap-4 md:grid-cols-3 mb-8">
-        <DashCard href="/patients" icon={<Users className="h-5 w-5" />} title="Patients" count={patientCount} />
+      <section aria-label="Counts" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 mb-8">
+        <DashCard
+          href="/patients"
+          icon={<Users className="h-5 w-5" />}
+          title="Patients"
+          count={counts.patients}
+        />
         <DashCard
           href="/tests"
           icon={<FlaskConical className="h-5 w-5" />}
-          title="Active Tests"
-          count={testCount}
+          title="Active tests"
+          count={counts.activeTests}
         />
         <DashCard
           href="/orders"
           icon={<ClipboardList className="h-5 w-5" />}
-          title="Orders"
-          count={orderCount}
-          extra={`${draftCount} draft · ${submittedCount} submitted`}
+          title="Draft orders"
+          count={counts.draftOrders}
+          extra="Awaiting lines or submission"
         />
-      </div>
+        <DashCard
+          href="/orders"
+          icon={<Activity className="h-5 w-5" />}
+          title="In flight"
+          count={counts.submittedOrders}
+          extra={`${counts.totalOrders} total orders`}
+        />
+      </section>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>About this build</CardTitle>
-          <CardDescription>
-            A small but production-quality clinical management MVP, built with Next.js 15 App Router,
-            TypeScript, Prisma + SQLite, Tailwind + Shadcn, React Hook Form + Zod, and Vitest.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="text-sm space-y-2">
-          <p>
-            <strong>Architecture.</strong> All mutations go through Server Actions; the pure domain
-            layer (pricing, ready-date estimation, status policy) is framework-free and unit-tested.
-            Order totals and ready dates are <em>persisted</em> on the order and <em>recomputed</em> by
-            the single domain function <code>computeOrderSummary</code> every time a line is added or removed.
-          </p>
-          <p>
-            <strong>Data integrity.</strong> Money is stored as integer cents — never floats. Every order
-            line snapshots the catalog test's price, turnaround, name, and code at the moment it&apos;s added.
-            Catalog price changes therefore never silently rewrite historical orders.
-          </p>
-          <p>
-            <strong>Editability.</strong> Strictly status-gated: only <code>DRAFT</code> orders accept
-            line and patient changes. All gating logic lives in <code>src/domain/order-policy.ts</code>
-            and is consulted by every Server Action before mutating.
-          </p>
-        </CardContent>
-      </Card>
+      <section aria-label="Quick actions" className="mb-10">
+        <p className="label-tag text-muted-foreground mb-3">Quick actions</p>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline" size="sm">
+            <Link href="/patients/new"><Plus className="h-4 w-4" />New patient</Link>
+          </Button>
+          <Button asChild variant="outline" size="sm">
+            <Link href="/tests/new"><Plus className="h-4 w-4" />New test</Link>
+          </Button>
+          <Button asChild variant="outline" size="sm">
+            <Link href="/orders/new"><Plus className="h-4 w-4" />New order</Link>
+          </Button>
+        </div>
+      </section>
+
+      <section aria-label="Recent activity" className="mb-10">
+        <div className="flex items-end justify-between mb-3">
+          <div>
+            <p className="label-tag text-muted-foreground">Recent activity</p>
+            <h2 className="font-display text-2xl font-medium tracking-tight">Latest orders</h2>
+          </div>
+          <Link
+            href="/orders"
+            className="text-sm text-muted-foreground hover:text-foreground hover:underline"
+          >
+            View all
+          </Link>
+        </div>
+
+        {recentOrders.length === 0 ? (
+          <EmptyState
+            icon={<ClipboardList className="h-5 w-5" />}
+            title="No orders yet"
+            description="Once orders are created they'll show up here, sorted by most recent activity."
+            action={
+              <Button asChild>
+                <Link href="/orders/new">Create the first order</Link>
+              </Button>
+            }
+          />
+        ) : (
+          <ul className="rounded-lg border divide-y divide-border/60 bg-card">
+            {recentOrders.map((o) => (
+              <li key={o.id}>
+                <Link
+                  href={`/orders/${o.id}`}
+                  className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-3 transition-colors hover:bg-accent/40 sm:grid-cols-[1.5fr_auto_auto_auto]"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">
+                      {o.patient.lastName}, {o.patient.firstName}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Updated {formatDate(o.updatedAt)}
+                    </p>
+                  </div>
+                  <StatusBadge status={o.status as OrderStatus} />
+                  <span className="hidden sm:inline tabular-nums text-sm text-muted-foreground">
+                    {formatCents(o.totalCents)}
+                  </span>
+                  <span className="hidden sm:inline text-xs text-muted-foreground">
+                    {formatDate(o.createdAt)}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <details className="group rounded-lg border bg-card/50 px-5 py-4 text-sm">
+        <summary className="cursor-pointer font-medium text-foreground/80 list-none flex items-center justify-between">
+          About this build
+          <span className="text-muted-foreground text-xs transition-transform group-open:rotate-180">▾</span>
+        </summary>
+        <ul className="mt-3 space-y-2 text-muted-foreground list-disc pl-5">
+          <li>
+            All mutations route through Server Actions; the pure domain layer
+            (pricing, ready-date estimation, status policy) is framework-free and unit-tested.
+          </li>
+          <li>
+            Money is stored as integer cents — never floats. Order lines snapshot the
+            catalog test&apos;s price, turnaround, name, and code so catalog edits never
+            rewrite historical orders.
+          </li>
+          <li>
+            Editability is strictly status-gated: only <code>DRAFT</code> orders accept
+            line and patient changes. Gating lives in <code>src/domain/order-policy.ts</code>.
+          </li>
+          <li>
+            Next.js 15 App Router, TypeScript, Prisma + SQLite, Tailwind + Shadcn,
+            React Hook Form + Zod, Vitest.
+          </li>
+        </ul>
+      </details>
     </div>
   );
 }

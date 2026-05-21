@@ -2,17 +2,26 @@
   "name": "lab-orders-lite",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "prisma generate && prisma migrate deploy && next build",
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
+    "test:domain": "vitest run --project domain",
+    "test:integration": "vitest run --project integration",
     "test:watch": "vitest",
+    "db:up": "docker compose up -d && echo \"Waiting for Postgres...\" && sleep 3",
+    "db:down": "docker compose down",
     "db:migrate": "prisma migrate dev",
     "db:reset": "prisma migrate reset --force",
     "db:seed": "tsx prisma/seed.ts",
     "db:studio": "prisma studio",
+    "db:test:create": "docker compose exec -T postgres psql -U postgres -d postgres -c \"CREATE DATABASE lab_orders_test;\" || echo \"(test db already exists — skipping)\"",
+    "setup": "npm install && docker compose up -d postgres && sleep 4 && npx prisma migrate deploy && npm run db:seed",
     "postinstall": "prisma generate"
   },
   "prisma": {
@@ -21,6 +30,7 @@
   "dependencies": {
     "@hookform/resolvers": "^3.9.1",
     "@prisma/client": "^5.22.0",
+    "@radix-ui/react-alert-dialog": "^1.1.15",
     "@radix-ui/react-dialog": "^1.1.2",
     "@radix-ui/react-label": "^2.1.0",
     "@radix-ui/react-select": "^2.1.2",

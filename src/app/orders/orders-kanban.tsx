@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, useTransition, type DragEvent } from "react";
+import { useEffect, useMemo, useState, useTransition, type DragEvent, type KeyboardEvent } from "react";
 import { GripVertical, Search, X } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
 import { Input } from "@/components/ui/input";
@@ -32,14 +32,15 @@ const COLUMN_LABEL: Record<OrderStatus, string> = {
   CANCELLED: "Cancelled",
 };
 
-// Each column gets a subtle brand tint so the board reads as a status spectrum
-// rather than a generic table — lime = "in your court", mint = with lab,
-// teal = done, pink = terminal.
+// Each column gets a very light brand tint so the board reads as a status
+// spectrum without competing with the StatusBadge for attention. The badge in
+// the column header carries the saturated color; the column background just
+// hints at it.
 const COLUMN_TONE: Record<OrderStatus, string> = {
-  DRAFT: "bg-accent/30 border-accent/40",
-  SUBMITTED: "bg-mint border-[hsl(var(--mint))]",
-  COMPLETED: "bg-success/10 border-success/20",
-  CANCELLED: "bg-pink/40 border-pink",
+  DRAFT: "bg-accent/10 border-accent/30",
+  SUBMITTED: "bg-accent-soft/30 border-accent-soft",
+  COMPLETED: "bg-success/5 border-success/15",
+  CANCELLED: "bg-pink/15 border-pink/40",
 };
 
 const COLUMN_BLURB: Record<OrderStatus, string> = {
@@ -184,6 +185,7 @@ export function OrdersKanban({ initial }: { initial: OrderCard[] }) {
                 COLUMN_TONE[status],
                 isHover ? "ring-2 ring-primary/30 shadow-card" : "",
               )}
+              aria-label={`${COLUMN_LABEL[status]} column, ${cards.length} ${cards.length === 1 ? "order" : "orders"}`}
             >
               <div className="flex items-center justify-between px-1 pt-1 pb-3">
                 <div className="flex items-center gap-2">
@@ -240,25 +242,56 @@ interface KanbanCardProps {
   onDragEnd: () => void;
 }
 
+// A11y choice: the card is focusable (tabIndex 0, role=button) and Enter/Space
+// navigates to the order detail page. Drag-and-drop is the power-user shortcut
+// for keyboard-equivalent moves between columns; the detail page exposes the
+// full transition controls — including confirmation dialogs — so keyboard
+// users have feature parity, just one click further. We keep the inner <Link>
+// for mouse users (still works, propagation-friendly) but the card-level
+// keyboard handler is the canonical accessible entry point.
 function KanbanCard({ order, dragging, onDragStart, onDragEnd }: KanbanCardProps) {
+  const router = useRouter();
+
+  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key === "Enter" || e.key === " ") {
+      // Don't intercept keys aimed at the inner anchor (which handles its own
+      // Enter), but for the card itself, treat space/enter as activation.
+      if (e.currentTarget === e.target) {
+        e.preventDefault();
+        router.push(`/orders/${order.id}`);
+      }
+    }
+  }
+
+  const ariaLabel = `Order for ${order.patientFirstName} ${order.patientLastName}, status ${COLUMN_LABEL[order.status]}, ${order.lineCount} ${order.lineCount === 1 ? "line" : "lines"}, total ${formatCents(order.totalCents)}. Press Enter to open.`;
+
   return (
     <div
       draggable
+      role="button"
+      tabIndex={0}
+      aria-label={ariaLabel}
+      onKeyDown={onKeyDown}
       onDragStart={(e) => onDragStart(e, order.id)}
       onDragEnd={onDragEnd}
       className={cn(
         "group rounded-lg border border-border/60 bg-card shadow-card p-3 cursor-grab active:cursor-grabbing transition-all hover:-translate-y-0.5 hover:shadow-md",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
         dragging ? "opacity-40" : "",
       )}
     >
       <div className="flex items-start justify-between gap-2">
         <Link
           href={`/orders/${order.id}`}
+          // The card handles activation; the inner link is for mouse users who
+          // click directly on the name. We stop the click from also firing a
+          // synthetic card activation by keeping the handler at the card root
+          // bound only to keyboard.
           className="font-medium text-sm leading-tight hover:underline line-clamp-1"
         >
           {order.patientLastName}, {order.patientFirstName}
         </Link>
-        <GripVertical className="h-4 w-4 text-muted-foreground/40 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+        <GripVertical className="h-4 w-4 text-muted-foreground/40 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
       </div>
       <p className="text-[11px] text-muted-foreground mt-0.5">
         {formatDate(order.createdAt)}

@@ -5,7 +5,11 @@ out
 
 # env
 .env
+.env.local
 .env*.local
+.env.production
+.env.development.local
+.env.test.local
 
 # database
 *.db

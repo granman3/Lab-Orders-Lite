@@ -11,8 +11,11 @@ export function listActiveLabTests() {
   });
 }
 
-export function getLabTest(id: string) {
-  return prisma.labTest.findUnique({ where: { id } });
+// Lookup by user-visible code. Useful for read paths that want to find a test
+// without knowing its cuid (the action layer relies on the DB unique constraint
+// for collision detection, not on a pre-read of this function).
+export function getLabTestByCode(code: string) {
+  return prisma.labTest.findUnique({ where: { code } });
 }
 
 interface LabTestInput {

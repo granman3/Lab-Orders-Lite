@@ -37,8 +37,8 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
   return (
     <div>
       <PageHeader
-        eyebrow="Orders"
-        title="Pipeline"
+        eyebrow="Pipeline"
+        title="Orders"
         description="Drag a card between columns to change its status. Every move runs through the order policy — illegal transitions (like submitting an empty draft) are rejected and the card snaps back."
         actions={
           <Button asChild>

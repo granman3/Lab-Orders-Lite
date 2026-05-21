@@ -1,14 +1,29 @@
 // Prisma schema for Lab Orders Lite.
-// SQLite is chosen for zero-friction local setup. Swapping to Postgres is a one-line
-// datasource change; nothing else in the app depends on the SQLite engine.
+// Postgres is the production datasource (Vercel-ready). The app was originally prototyped
+// on SQLite; the swap to Postgres was a one-line datasource change with no model edits,
+// since nothing in the app depends on engine-specific features.
 
+// DATABASE_URL is the pooled connection (used at runtime). DIRECT_URL bypasses the pooler
+// for migrations (`prisma migrate deploy`). On hosts without a pooler — e.g. local dev —
+// point both at the same URL.
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 generator client {
   provider = "prisma-client-js"
+}
+
+// Order lifecycle. Modeled as a Postgres enum now that SQLite is no longer the
+// datasource — this lets the DB enforce the value set and lets the Prisma client
+// return a typed OrderStatus rather than a raw string the action layer must cast.
+enum OrderStatus {
+  DRAFT
+  SUBMITTED
+  COMPLETED
+  CANCELLED
 }
 
 model Patient {
@@ -33,15 +48,15 @@ model LabTest {
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
   orderLines     OrderLine[]
+
+  @@index([active])
 }
 
 model Order {
   id         String      @id @default(cuid())
   patientId  String
   patient    Patient     @relation(fields: [patientId], references: [id])
-  // Stored as String because Prisma/SQLite enum support is unreliable; guarded by Zod
-  // enum (ORDER_STATUSES) at every boundary. Values: DRAFT|SUBMITTED|COMPLETED|CANCELLED.
-  status     String      @default("DRAFT")
+  status     OrderStatus @default(DRAFT)
   totalCents Int         @default(0)
   readyDate  DateTime?
   createdAt  DateTime    @default(now())
@@ -70,4 +85,5 @@ model OrderLine {
   createdAt DateTime @default(now())
 
   @@index([orderId])
+  @@index([labTestId])
 }

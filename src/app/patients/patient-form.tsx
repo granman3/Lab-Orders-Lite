@@ -7,7 +7,7 @@ import { useState, useTransition } from "react";
 import { patientSchema, type PatientInput } from "@/schemas/patient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Field } from "@/components/form-field";
 import type { ActionResult } from "@/lib/action-result";
 import { toDateInputValue } from "@/lib/format";
 
@@ -24,6 +24,10 @@ export function PatientForm({ defaultValues, submitLabel, action, redirectOnSucc
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [formError, setFormError] = useState<string | undefined>();
+
+  // Only autofocus on create. On the edit page the page header already explains
+  // the context — stealing focus into the first field would scroll past it.
+  const firstFieldAutoFocus = !defaultValues;
 
   const form = useForm<PatientInput>({
     resolver: zodResolver(patientSchema),
@@ -60,14 +64,18 @@ export function PatientForm({ defaultValues, submitLabel, action, redirectOnSucc
   return (
     <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5 max-w-lg">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <Field label="First name" error={form.formState.errors.firstName?.message}>
-          <Input {...form.register("firstName")} autoComplete="given-name" />
+        <Field label="First name" required error={form.formState.errors.firstName?.message}>
+          <Input
+            {...form.register("firstName")}
+            autoComplete="given-name"
+            autoFocus={firstFieldAutoFocus}
+          />
         </Field>
-        <Field label="Last name" error={form.formState.errors.lastName?.message}>
+        <Field label="Last name" required error={form.formState.errors.lastName?.message}>
           <Input {...form.register("lastName")} autoComplete="family-name" />
         </Field>
       </div>
-      <Field label="Date of birth" error={form.formState.errors.dateOfBirth?.message}>
+      <Field label="Date of birth" required error={form.formState.errors.dateOfBirth?.message}>
         <Input type="date" {...form.register("dateOfBirth")} />
       </Field>
       <Field label="Email (optional)" error={form.formState.errors.email?.message}>
@@ -90,23 +98,5 @@ export function PatientForm({ defaultValues, submitLabel, action, redirectOnSucc
         </Button>
       </div>
     </form>
-  );
-}
-
-function Field({
-  label,
-  error,
-  children,
-}: {
-  label: string;
-  error?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-1.5">
-      <Label>{label}</Label>
-      {children}
-      {error ? <p className="text-sm text-destructive">{error}</p> : null}
-    </div>
   );
 }

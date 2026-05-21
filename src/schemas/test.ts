@@ -26,6 +26,15 @@ export const labTestSchema = z.object({
 
 export type LabTestInput = z.infer<typeof labTestSchema>;
 
+// Mutation contract for the active-toggle action. Trivial today, but parsing here
+// keeps every action's input under the same "parse → fieldErrors" pattern instead
+// of trusting positional arguments.
+export const toggleLabTestActiveSchema = z.object({
+  id: z.string().min(1),
+  active: z.boolean(),
+});
+export type ToggleLabTestActiveInput = z.infer<typeof toggleLabTestActiveSchema>;
+
 // Helper used by the action — keeps cents math centralized.
 export function dollarsToCents(dollars: string): number {
   const [whole, frac = ""] = dollars.split(".");

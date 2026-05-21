@@ -1,0 +1,31 @@
+# Local Postgres for Lab Orders Lite.
+#
+#   docker compose up -d      # start
+#   docker compose down       # stop (keeps data)
+#   docker compose down -v    # stop and wipe the named volume
+#
+# Exposes a single Postgres 16 instance on :5432 with database `lab_orders`.
+# The integration test suite uses a second database (`lab_orders_test`) on the
+# same server; create it once with `npm run db:test:create`.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: lab-orders-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: lab_orders
+    ports:
+      - "5432:5432"
+    volumes:
+      - lab-orders-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d lab_orders"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  lab-orders-pg-data:

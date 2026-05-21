@@ -13,3 +13,15 @@ export interface OrderSummary {
   totalCents: number;
   readyDate: Date | null;
 }
+
+// Runtime guard for values crossing trust boundaries (DB rows, JSON input). The
+// Zod enum at the schema boundary is the primary defense; this is the domain-side
+// belt-and-suspenders so any code path that hands us a `string` from outside can
+// narrow it to OrderStatus with a clear failure mode.
+export function assertOrderStatus(s: unknown): asserts s is OrderStatus {
+  if (typeof s !== "string" || !(ORDER_STATUSES as readonly string[]).includes(s)) {
+    throw new Error(
+      `assertOrderStatus: expected one of ${ORDER_STATUSES.join(", ")}; got ${JSON.stringify(s)}.`,
+    );
+  }
+}
