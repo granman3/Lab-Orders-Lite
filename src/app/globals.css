@@ -1,0 +1,86 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Theme tokens — calibrated to the real enzo.health palette:
+   dark-teal primary (#02282b → #004146), a signature lime-green accent
+   (#dcff9f), pale mint card surfaces (#effaf5), and pastel pink/cream
+   supporting tints. Values are HSL components so `hsl(var(--token))`
+   works the shadcn way. */
+@layer base {
+  :root {
+    /* Surfaces — cream "paper" body with crisp white cards that float on top,
+       matching enzo.health's editorial warmth. */
+    --background: 39 63% 95%;           /* #faf4e9 warm cream */
+    --foreground: 184 91% 9%;           /* #02282b dark teal */
+    --card: 0 0% 100%;                  /* #FFFFFF crisp white card */
+    --card-foreground: 184 91% 9%;
+    --mint: 153 52% 96%;                /* #effaf5 — alternative surface */
+
+    /* Primary CTA — dark teal */
+    --primary: 184 91% 9%;              /* #02282b */
+    --primary-foreground: 0 0% 100%;
+    --primary-hover: 184 100% 14%;      /* #004146 */
+
+    /* Signature lime accent — used sparingly for "needs attention" + highlights */
+    --accent: 82 100% 81%;              /* #dcff9f */
+    --accent-foreground: 184 91% 9%;
+    --accent-soft: 153 89% 87%;         /* #bdfbe1 pale mint */
+
+    /* Neutral chrome */
+    --secondary: 0 0% 100%;             /* white on cream — for outlined chips */
+    --secondary-foreground: 184 91% 9%;
+    --muted: 39 63% 92%;                /* slightly deeper cream for muted blocks */
+    --muted-foreground: 184 30% 30%;    /* teal-tinted gray for body */
+
+    /* Functional palette — clinical, low-saturation to fit the brand */
+    --success: 184 100% 22%;            /* #007074 deeper teal-green */
+    --success-foreground: 0 0% 100%;
+    --warning: 36 100% 89%;             /* #ffebc7 cream */
+    --warning-foreground: 184 91% 9%;
+    --destructive: 0 84% 60%;           /* #EF4444 — kept red for actual error */
+    --destructive-foreground: 0 0% 100%;
+    --pink: 295 100% 95%;               /* #fee7ff pastel pink */
+
+    /* Borders / inputs / focus ring */
+    --border: 39 30% 85%;               /* #e6dcc6 warm cream border */
+    --input: 39 30% 85%;
+    --ring: 184 91% 9%;                 /* focus ring = primary */
+
+    --radius: 0.75rem;                  /* 12px — soft, Enzo-typical */
+  }
+}
+
+@layer base {
+  * { @apply border-border; }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "ss01", "cv11";
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  h1, h2, h3, h4 {
+    @apply text-foreground tracking-tight;
+  }
+  /* Editorial display serif — used for hero/page titles to echo enzo.health's
+     "reckless" headline treatment. */
+  .font-display {
+    font-family: var(--font-fraunces), ui-serif, Georgia, serif;
+    font-optical-sizing: auto;
+    font-variation-settings: "SOFT" 60, "WONK" 0;
+    letter-spacing: -0.02em;
+  }
+}
+
+@layer components {
+  /* UI tag style — uppercase + tracked, used by status pills and eyebrows. */
+  .label-tag {
+    @apply text-[11px] font-medium uppercase tracking-[0.05em];
+  }
+  /* Glassy chrome — sticky header / overlays. */
+  .glass {
+    background-color: hsl(var(--background) / 0.78);
+    backdrop-filter: saturate(180%) blur(12px);
+    -webkit-backdrop-filter: saturate(180%) blur(12px);
+  }
+}

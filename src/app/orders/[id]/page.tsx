@@ -1,0 +1,213 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { getOrder } from "@/data/orders";
+import { listActiveLabTests } from "@/data/tests";
+import { listPatientsForSelect } from "@/data/patients";
+import { PageHeader } from "@/components/page-header";
+import { StatusBadge } from "@/components/status-badge";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatCents, formatDate } from "@/lib/format";
+import {
+  canAddLine,
+  canChangePatient,
+  canEditOrder,
+  canTransition,
+} from "@/domain/order-policy";
+import type { OrderStatus } from "@/domain/types";
+import { AddLineForm } from "./add-line-form";
+import { RemoveLineButton } from "./line-actions";
+import { TransitionButtons } from "./transition-buttons";
+import { ChangePatientForm } from "./change-patient-form";
+
+export const dynamic = "force-dynamic";
+
+export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const order = await getOrder(id);
+  if (!order) notFound();
+
+  const status = order.status as OrderStatus;
+  const editable = canEditOrder(status);
+  const lineCount = order.lines.length;
+
+  // Compute which transitions are available right now, using the same domain rule
+  // the action will use server-side. The UI only offers what the policy permits.
+  const candidateActions: { to: OrderStatus; label: string; variant: "default" | "destructive" | "secondary" }[] = [];
+  for (const candidate of [
+    { to: "SUBMITTED" as OrderStatus, label: "Submit to lab", variant: "default" as const },
+    { to: "COMPLETED" as OrderStatus, label: "Mark completed", variant: "default" as const },
+    { to: "CANCELLED" as OrderStatus, label: "Cancel order", variant: "destructive" as const },
+  ]) {
+    if (canTransition(status, candidate.to, { lineCount }).ok) {
+      candidateActions.push(candidate);
+    }
+  }
+
+  const [activeTests, patients] = await Promise.all([
+    canAddLine(status) ? listActiveLabTests() : Promise.resolve([]),
+    canChangePatient(status) ? listPatientsForSelect() : Promise.resolve([]),
+  ]);
+
+  // Don't offer a test in the picker that's already on the order.
+  const usedTestIds = new Set(order.lines.map((l) => l.labTestId));
+  const availableTests = activeTests.filter((t) => !usedTestIds.has(t.id));
+
+  return (
+    <div>
+      <PageHeader
+        title={
+          <>
+            Order <span className="font-mono text-base text-muted-foreground">{order.id.slice(0, 8)}</span>
+          </>
+        }
+        description={
+          <span>
+            For{" "}
+            <Link href={`/patients/${order.patient.id}`} className="text-foreground hover:underline">
+              {order.patient.firstName} {order.patient.lastName}
+            </Link>{" "}
+            · Created {formatDate(order.createdAt)}
+          </span>
+        }
+        actions={<StatusBadge status={status} />}
+      />
+
+      <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
+        <section>
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between space-y-0">
+              <div>
+                <CardTitle>Lines</CardTitle>
+                <CardDescription>
+                  {editable
+                    ? "Each line snapshots the catalog test's price and turnaround at the moment it's added."
+                    : "Locked — this order is no longer editable."}
+                </CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {order.lines.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No lines yet.{" "}
+                  {editable
+                    ? "Add a test below to start building this order."
+                    : "This order was finalized without any lines."}
+                </p>
+              ) : (
+                <div className="rounded-md border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-20">Code</TableHead>
+                        <TableHead>Name</TableHead>
+                        <TableHead className="text-right">Price</TableHead>
+                        <TableHead className="text-right">Turnaround</TableHead>
+                        {editable ? <TableHead className="w-10" /> : null}
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {order.lines.map((l) => (
+                        <TableRow key={l.id}>
+                          <TableCell className="font-mono text-xs">{l.testCodeSnapshot}</TableCell>
+                          <TableCell>{l.testNameSnapshot}</TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {formatCents(l.priceCentsSnapshot)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums">
+                            {l.turnaroundDaysSnapshot} day{l.turnaroundDaysSnapshot === 1 ? "" : "s"}
+                          </TableCell>
+                          {editable ? (
+                            <TableCell className="text-right">
+                              <RemoveLineButton orderId={order.id} lineId={l.id} />
+                            </TableCell>
+                          ) : null}
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+
+              {editable ? (
+                <div className="pt-2">
+                  {availableTests.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No more active tests available to add.{" "}
+                      <Link href="/tests" className="text-foreground hover:underline">
+                        Manage catalog
+                      </Link>
+                      .
+                    </p>
+                  ) : (
+                    <AddLineForm orderId={order.id} tests={availableTests} />
+                  )}
+                </div>
+              ) : null}
+            </CardContent>
+          </Card>
+
+          {canChangePatient(status) && patients.length > 1 ? (
+            <Card className="mt-4">
+              <CardHeader>
+                <CardTitle className="text-base">Patient</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <ChangePatientForm
+                  orderId={order.id}
+                  currentPatientId={order.patient.id}
+                  patients={patients}
+                />
+              </CardContent>
+            </Card>
+          ) : null}
+        </section>
+
+        <aside className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Summary</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              <Row label="Lines" value={`${lineCount}`} />
+              <Row label="Total" value={formatCents(order.totalCents)} />
+              <Row label="Ready by" value={formatDate(order.readyDate)} />
+              <Row
+                label="Last updated"
+                value={formatDate(order.updatedAt)}
+                muted
+              />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Actions</CardTitle>
+              <CardDescription>
+                Only transitions allowed by the order policy are offered.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {candidateActions.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No actions available — this order is in a terminal state.
+                </p>
+              ) : (
+                <TransitionButtons orderId={order.id} actions={candidateActions} />
+              )}
+            </CardContent>
+          </Card>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function Row({ label, value, muted }: { label: string; value: React.ReactNode; muted?: boolean }) {
+  return (
+    <div className="flex justify-between">
+      <span className={muted ? "text-muted-foreground" : "text-muted-foreground"}>{label}</span>
+      <span className={muted ? "text-muted-foreground tabular-nums" : "font-medium tabular-nums"}>{value}</span>
+    </div>
+  );
+}

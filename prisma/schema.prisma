@@ -1,0 +1,73 @@
+// Prisma schema for Lab Orders Lite.
+// SQLite is chosen for zero-friction local setup. Swapping to Postgres is a one-line
+// datasource change; nothing else in the app depends on the SQLite engine.
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Patient {
+  id          String   @id @default(cuid())
+  firstName   String
+  lastName    String
+  dateOfBirth DateTime
+  email       String?
+  phone       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  orders      Order[]
+}
+
+model LabTest {
+  id             String      @id @default(cuid())
+  code           String      @unique
+  name           String
+  priceCents     Int
+  turnaroundDays Int
+  active         Boolean     @default(true)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+  orderLines     OrderLine[]
+}
+
+model Order {
+  id         String      @id @default(cuid())
+  patientId  String
+  patient    Patient     @relation(fields: [patientId], references: [id])
+  // Stored as String because Prisma/SQLite enum support is unreliable; guarded by Zod
+  // enum (ORDER_STATUSES) at every boundary. Values: DRAFT|SUBMITTED|COMPLETED|CANCELLED.
+  status     String      @default("DRAFT")
+  totalCents Int         @default(0)
+  readyDate  DateTime?
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  lines      OrderLine[]
+
+  @@index([patientId])
+  @@index([status])
+}
+
+model OrderLine {
+  id        String  @id @default(cuid())
+  orderId   String
+  order     Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  labTestId String
+  labTest   LabTest @relation(fields: [labTestId], references: [id])
+
+  // Snapshots captured at the moment the line is added. These — not the FK — are the
+  // source of truth for money and dates. They keep historical orders correct when the
+  // catalog changes later.
+  testCodeSnapshot       String
+  testNameSnapshot       String
+  priceCentsSnapshot     Int
+  turnaroundDaysSnapshot Int
+
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+}
