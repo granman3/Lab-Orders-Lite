@@ -1,5 +1,7 @@
 # Lab Orders Lite
 
+> **Archived (Nov 2026).** No longer maintained; the live demo is offline. Dependencies are out of date — don't deploy as-is.
+
 > The original build spec is in [`CLAUDE_KICKSTART.md`](./CLAUDE_KICKSTART.md). This README documents the delivered state and the few intentional divergences.
 
 A small but production-quality clinical management MVP for managing **Patients**, a **Lab Test Catalog**, and **Orders**. Built as a take-home with a focus on architectural clarity, data integrity, and testing discipline over feature breadth.
